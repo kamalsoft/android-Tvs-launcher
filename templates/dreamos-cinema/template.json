@@ -1,0 +1,61 @@
+{
+  "name": "dreamos-cinema",
+  "title": "DreamOS Cinema",
+  "description": "A dark cinematic forest wallpaper, reference-style clock/date header with optional city weather, crisp white app marks on flat black tiles, a restrained liquid-glass dock, directional/menu swoosh audio, subtle app-open transitions, and no Continue Watching or recommendation rows.",
+  "base": { "repo": "https://github.com/Gathin23/cleanyourtv", "commit": "687b5ee" },
+  "patch": "launcher.patch",
+  "assets": "assets/res",
+  "canvas": { "width_px": 1920, "height_px": 1080, "design_width_dp": 960 },
+  "config": {
+    "brand_name": "",
+    "boot_splash": false,
+    "ambient_glow": false,
+    "header_pills": true,
+    "status_header_icons": true,
+    "header_input_button": false,
+    "show_weather": false,
+    "weather_city": "",
+    "reorder_button": true,
+    "dock_title": false,
+    "dock_top_dp": 411,
+    "builtin_wallpaper": true,
+    "ui_sounds": true,
+    "ui_move_only": true,
+    "module_cards": false,
+    "design_width_dp": 960,
+    "columns": 6,
+    "cinematic_home": false,
+    "live_tv_package": "com.tcl.tv",
+    "dock_apps": [
+      "com.netflix.ninja",
+      "com.google.android.youtube.tv",
+      "com.amazon.amazonvideo.livingroom",
+      "com.wbd.stream",
+      "com.spotify.tv.android",
+      "com.gathin.tvhome.shortcut.hdmi1"
+    ],
+    "home_apps": [
+      "com.tcl.settings"
+    ],
+    "app_labels": [
+      "com.tcl.settings=Settings",
+      "com.gathin.tvhome.shortcut.hdmi1=PlayStation 5"
+    ],
+    "app_banners": [
+      "com.netflix.ninja=banner_netflix_glass",
+      "com.google.android.youtube.tv=banner_youtube_glass",
+      "com.amazon.amazonvideo.livingroom=banner_prime_glass",
+      "com.wbd.stream=banner_max_glass",
+      "com.spotify.tv.android=banner_spotify_glass",
+      "com.gathin.tvhome.shortcut.hdmi1=banner_playstation_glass",
+      "com.tcl.settings=banner_settings"
+    ]
+  },
+  "licenses": {
+    "code": "MIT (derived from cleanyourtv, (c) 2026 Gathin)",
+    "font": "Inter Tight, SIL Open Font License 1.1 (assets/FONT-LICENSE-INTER-TIGHT-OFL.txt)",
+    "icon": "Lucide icons, ISC (lucide.dev)",
+    "wallpaper": "Generated for this local project",
+    "sounds": "Procedurally synthesized for this local project"
+  }
+}

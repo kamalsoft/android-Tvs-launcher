@@ -1,0 +1,2835 @@
+diff --git a/launcher/app/src/main/AndroidManifest.xml b/launcher/app/src/main/AndroidManifest.xml
+index 1f96dd06..d6c737a2 100644
+--- a/launcher/app/src/main/AndroidManifest.xml
++++ b/launcher/app/src/main/AndroidManifest.xml
+@@ -8,7 +8,10 @@
+     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+ 
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
++    <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
++    <!-- Recent-apps frames. Granted on the TV with: appops set com.gathin.tvhome GET_USAGE_STATS allow -->
++    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+     <!-- Needed since Android 10 to read the Wi-Fi network name for the network pill. Never requested at
+          runtime: build-and-install grants it with pm grant, so lint's Android 12 "ask for COARSE with
+          FINE" rule does not apply here. -->
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/AppAdapter.java b/launcher/app/src/main/java/com/gathin/tvhome/AppAdapter.java
+index 5b9d0715..35b4b04f 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/AppAdapter.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/AppAdapter.java
+@@ -23,7 +23,6 @@ import android.view.View;
+ import android.view.ViewGroup;
+ import android.view.ViewOutlineProvider;
+ import android.view.animation.DecelerateInterpolator;
+-import android.view.animation.OvershootInterpolator;
+ import android.widget.ImageView;
+ import android.widget.TextView;
+ import android.widget.Toast;
+@@ -56,10 +55,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+         void onLibraryRequested();
+         void onLibraryFocused();
+         void onLibraryUp();
++        void onInputShortcutSelected(String inputKey);
+     }
+ 
+     static final class Entry {
+-        static final int APP = 0, HOME_SETTINGS = 1, CARD = 2, EMPTY = 3;
++        static final int APP = 0, HOME_SETTINGS = 1, CARD = 2, EMPTY = 3, INPUT = 4;
+ 
+         final int kind;
+         final String label;
+@@ -89,8 +89,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+     }
+ 
+     static final float FOCUS_SCALE = 1.10f;
+-    /** Design size of a tile (dp); tiles shrink from here when the columns don't fit, see tileWidthPx. */
+-    static final float DESIGN_W_DP = 180f, DESIGN_H_DP = 101f;
++    /**
++     * Design size of a tile (dp): 349x200px on the DreamOS 1080p design. Tiles shrink from here when the columns
++     * don't fit, see tileWidthPx.
++     */
++    static final float DESIGN_W_DP = 166f, DESIGN_H_DP = 90f;
+ 
+     /**
+      * Tile width for a grid of this inner width: the cell minus room for the focus zoom and the glass
+@@ -100,7 +103,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+         int design = Math.round(DESIGN_W_DP * density);
+         if (innerWidthPx <= 0 || columns <= 0) return design;
+         int cell = innerWidthPx / columns;
+-        int fit = (int) ((cell - 12 * density) / FOCUS_SCALE);
++        // 6dp: with DreamOS's 24dp gaps the design size still fits its cell at the focus zoom.
++        int fit = (int) ((cell - 6 * density) / FOCUS_SCALE);
+         return Math.max(Math.round(80 * density), Math.min(design, fit));
+     }
+ 
+@@ -129,7 +133,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+     /** item_app.xml: 8dp padding above and below, a 7dp gap and the 22dp name label under the tile. */
+     static final float ITEM_EXTRA_DP = 45;
+     /** DockDecoration's offsets above and below the dock row. */
+-    static final float DOCK_EXTRA_DP = 6 + 12;
++    static final float DOCK_EXTRA_DP = 6 + 30;
+     /** Room kept under the last row rows_below_dock asks for (MainActivity places the dock with the same). */
+     static final float BOTTOM_ROOM_DP = 30;
+     /** Room kept above the dock for the dock title (48sp hero name plus its 40dp gap) when dock_title is on. */
+@@ -177,6 +181,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+     private final boolean cinematic;
+     /** Dock order (config.xml dock_apps, or a theme's config.json). */
+     private final List<String> favourites;
++    private final List<String> homeApps;
+     /** Grid apps fill the dock slots dock_apps leaves free (config.xml, fill_dock). */
+     private final boolean fillDock;
+     /** Dock apps found at the last reload, and the empty slots after them. */
+@@ -202,6 +207,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+         this.listener = listener;
+         this.dockSize = dockSize;
+         this.favourites = cfg.dockApps;
++        this.homeApps = cfg.homeApps;
+         this.fillDock = cfg.fillDock;
+         this.hidden = new HashSet<>(cfg.hiddenApps);
+         this.animations = cfg.animations;
+@@ -262,6 +268,13 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+                     appLabels.containsKey(pkg) ? appLabels.get(pkg) : String.valueOf(ri.loadLabel(pm)), pkg);
+             if (!seen.add(pkg + '\n' + label)) continue;
+             Drawable banner = bundledBanner(appBanners.get(pkg));
++            // TCL Android 9 exposes Settings inconsistently: on some RT2851 builds the exported
++            // launcher entry loads with an empty icon/banner even though the app is launchable.
++            // Keep this pinned tile's bundled artwork explicit so the grid never depends on the
++            // vendor PackageManager icon response.
++            if ("com.tcl.settings".equals(pkg) && banner == null) {
++                banner = bundledBanner("banner_settings");
++            }
+             if (banner == null) banner = loadBanner(pm, ri);
+             Drawable icon = ri.loadIcon(pm);
+             if (card != null) {
+@@ -270,6 +283,42 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+                 fresh.add(new Entry(label, component, banner, icon));
+             }
+         }
++        // A configured dock favorite may expose CATEGORY_LAUNCHER but no Android TV LEANBACK_LAUNCHER
++        // entry point. Add only those explicitly pinned apps; on TCL Android 9 this makes the Settings
++        // app available in the dock without filling its slot with an unrelated app.
++        List<String> configuredApps = new ArrayList<>(favourites);
++        for (String pkg : homeApps) if (!configuredApps.contains(pkg)) configuredApps.add(pkg);
++        for (String pkg : configuredApps) {
++            if ("com.gathin.tvhome.shortcut.hdmi1".equals(pkg)) {
++                String label = appLabels.containsKey(pkg) ? appLabels.get(pkg) : "PlayStation 5";
++                Drawable banner = bundledBanner(appBanners.get(pkg));
++                if (banner == null) banner = bundledBanner("banner_ps5");
++                fresh.add(new Entry(Entry.INPUT, label,
++                        new ComponentName(pkg, pkg + ".InputShortcut"), banner, null, null, 0));
++                continue;
++            }
++            boolean present = false;
++            for (Entry entry : fresh) {
++                if (entry.pkg.equals(pkg)) {
++                    present = true;
++                    break;
++                }
++            }
++            if (present || hidden.contains(pkg) || removed.contains(pkg)) continue;
++            Intent standardProbe = new Intent(Intent.ACTION_MAIN)
++                    .addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
++            for (ResolveInfo ri : pm.queryIntentActivities(standardProbe, 0)) {
++                if (ri.activityInfo == null || !ri.activityInfo.exported) continue;
++                ComponentName component = new ComponentName(pkg, ri.activityInfo.name);
++                String label = Cards.cleanLabel(
++                        appLabels.containsKey(pkg) ? appLabels.get(pkg) : String.valueOf(ri.loadLabel(pm)), pkg);
++                if (!seen.add(pkg + '\n' + label)) continue;
++                Drawable banner = bundledBanner(appBanners.get(pkg));
++                if (banner == null) banner = loadBanner(pm, ri);
++                fresh.add(new Entry(label, component, banner, ri.loadIcon(pm)));
++                break;
++            }
++        }
+         Collections.sort(fresh, (a, b) -> {
+             // The owner's own order first; tiles it does not know (new installs) follow by the rule below.
+             int saved = Order.compare(savedRanks, a.component.flattenToShortString(), b.component.flattenToShortString());
+@@ -280,6 +329,12 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+                 if (fb < 0) return -1;
+                 return Integer.compare(fa, fb);
+             }
++            int ha = homeApps.indexOf(a.pkg), hb = homeApps.indexOf(b.pkg);
++            if (ha >= 0 || hb >= 0) {
++                if (ha < 0) return 1;
++                if (hb < 0) return -1;
++                return Integer.compare(ha, hb);
++            }
+             // Cards come right after the configured dock apps, before the alphabetical grid.
+             boolean ca = a.kind == Entry.CARD, cb = b.kind == Entry.CARD;
+             if (ca != cb) return ca ? -1 : 1;
+@@ -396,9 +451,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+         h.card.setVisibility(View.VISIBLE);
+         h.card.setFocusable(true);
+         h.name.setText(e.name);
+-        h.name.setVisibility(dockRow && position < dockSize ? View.INVISIBLE : View.VISIBLE);   // the dock has no labels
++        boolean dockTile = dockRow && position < dockSize;
++        h.name.setVisibility(View.VISIBLE);
+         boolean focused = h.card.isFocused();   // a rebind after reload() can hit the focused tile
+-        h.name.setAlpha(focused ? 1f : 0f);
++        h.name.setAlpha(dockTile || focused ? 1f : 0f);
+         h.card.setScaleX(focused && animations ? focusScale() : 1f);
+         h.card.setScaleY(focused && animations ? focusScale() : 1f);
+         h.card.setTranslationY(focused && advancedEffects ? -4f * ctx.getResources().getDisplayMetrics().density : 0f);
+@@ -409,6 +465,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+             h.banner.setImageDrawable(e.banner);
+             h.banner.setVisibility(View.VISIBLE);
+             h.icon.setVisibility(View.GONE);
++            h.label.setText(e.label);
++            // Bundled banners carry the app identity as artwork. A text label here sits on top of the
++            // logo (especially on a compact glass dock), so keep the image clean; the tile name remains
++            // available below regular grid rows and to accessibility services.
+             h.label.setVisibility(View.GONE);
+         } else {
+             h.banner.setImageDrawable(null);
+@@ -420,6 +480,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+         }
+         h.card.setOnClickListener(v -> launch(e));
+         h.card.setOnLongClickListener(v -> {
++            if (e.kind == Entry.INPUT) return true;
+             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + e.pkg));
+             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+             try {
+@@ -432,6 +493,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+ 
+     /** Opens the tile's activity by explicit component, with no extras: a card can name nothing else. */
+     private void launch(Entry e) {
++        if (e.kind == Entry.INPUT) {
++            listener.onInputShortcutSelected("hdmi1");
++            return;
++        }
+         if (e.kind == Entry.HOME_SETTINGS) {
+             ctx.startActivity(new Intent(ctx, HomeSettingsActivity.class)
+                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+@@ -452,7 +517,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+         try {
+             ctx.startActivity(i);
+             if (cinematic) LastOpened.record(ctx, e.pkg);
+-            if (advancedEffects && ctx instanceof Activity) {
++            if (animations && !reducedMotion && ctx instanceof Activity) {
+                 ((Activity) ctx).overridePendingTransition(R.anim.app_open_enter, R.anim.app_open_exit);
+             }
+         } catch (Exception ex) {
+@@ -621,7 +686,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+ 
+     /** Corner radius for a tile of this width: 16dp at the design width, proportionally less when smaller. */
+     static float cornerRadius(int tileWidthPx, float density) {
+-        return 16f * density * Math.min(1f, tileWidthPx / (DESIGN_W_DP * density));
++        return 12.5f * density * Math.min(1f, tileWidthPx / (DESIGN_W_DP * density));
+     }
+ 
+     static final class Holder extends RecyclerView.ViewHolder {
+@@ -696,7 +761,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+                             .translationY(focused && advancedEffects ? -4f * density : 0f)
+                             .translationZ(focused && advancedEffects ? 8f * density : 0f)
+                             .setDuration(advancedEffects ? (focused ? 220 : 170) : (focused ? 260 : 180))
+-                            .setInterpolator(new OvershootInterpolator(focused ? (advancedEffects ? 0.7f : 1.6f) : 0f))
++                            // No overshoot: the zoom lands on its size, like the highlight lands on the tile.
++                            .setInterpolator(new DecelerateInterpolator(1.5f))
+                             .withLayer().start();
+                     if (advancedEffects) {
+                         banner.animate().scaleX(focused ? 1.035f : 1f).scaleY(focused ? 1.035f : 1f)
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/AppLibraryDialog.java b/launcher/app/src/main/java/com/gathin/tvhome/AppLibraryDialog.java
+index 29c5d5bf..628a7f61 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/AppLibraryDialog.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/AppLibraryDialog.java
+@@ -426,7 +426,7 @@ final class AppLibraryDialog {
+         view.setText(value);
+         view.setTextSize(size);
+         view.setTextColor(color);
+-        view.setTypeface(activity.getResources().getFont(R.font.outfit_medium));
++        view.setTypeface(activity.getResources().getFont(R.font.inter_tight_medium));
+         view.setLetterSpacing(0.01f);
+         view.setIncludeFontPadding(false);
+         return view;
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/Config.java b/launcher/app/src/main/java/com/gathin/tvhome/Config.java
+index 8f41173e..059f85be 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/Config.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/Config.java
+@@ -40,6 +40,8 @@ final class Config {
+     private static final String THEME_SIGNATURE_KEY = "theme_signature";
+ 
+     final List<String> dockApps;
++    /** Apps pinned first below the dock, in order. */
++    final List<String> homeApps;
+     /** Grid apps fill the dock slots dock_apps leaves free (config.xml, fill_dock); on by default, false leaves the slots empty. */
+     final boolean fillDock;
+     final List<String> hiddenApps;
+@@ -104,8 +106,24 @@ final class Config {
+     final List<RaceWeekend.Race> raceCalendar;
+     /** Cinematic top shelf (config.xml, cinematic_home): the focused dock app's artwork behind a larger shelf. */
+     final boolean cinematicHome;
++    /** A name above the greeting on Home (config.xml, brand_name); empty for none. */
++    final String brandName;
++    /** brand_name full screen for a moment when the TV is switched on (config.xml, boot_splash). */
++    final boolean bootSplash;
++    /** The glow in the focused dock app's colour behind the shelf (config.xml, ambient_glow). */
++    final boolean ambientGlow;
++    /** The Inputs and Wi-Fi pills in the top bar (config.xml, header_pills); Settings always stays. */
++    final boolean headerPills;
++    /** Where the dock tiles' top edge sits, in dp from the top of the screen (config.xml, dock_top_dp); -1: low. */
++    final int dockTopDp;
++    /** res/drawable-nodpi/home_wallpaper.jpg behind Home when no theme wallpaper is set (builtin_wallpaper). */
++    final boolean builtinWallpaper;
++    /** Startup, focus-move and OK sounds from res/raw (config.xml, ui_sounds). */
++    final boolean uiSounds;
++    /** When true, UI sounds are limited to left/right focus movement. */
++    final boolean moveOnlySounds;
+ 
+-    private Config(List<String> dockApps, boolean fillDock, List<String> hiddenApps, String liveTvPackage,
++    private Config(List<String> dockApps, List<String> homeApps, boolean fillDock, List<String> hiddenApps, String liveTvPackage,
+                    String liveTvAction, Map<String, String> launchActions, Map<String, String> appLabels,
+                    Map<String, String> appBanners, String sourcePanelService, String sourcePanelAction, String inputAction,
+                    int columns, int rowsBelowDock, boolean animations, boolean advancedEffects,
+@@ -114,10 +132,13 @@ final class Config {
+                    int[] settingsKeycodes, boolean settingsKeyPanel, boolean wallpaperEnabled, File wallpaper, List<File> wallpapers,
+                    int wallpaperRotationMinutes, int wallpaperDim, boolean overlayApplied,
+                    Festival festival, int[] inputKeycodes, List<String> appKeys,
+-                   List<RaceWeekend.Race> raceCalendar, boolean cinematicHome) {
++                   List<RaceWeekend.Race> raceCalendar, boolean cinematicHome, String brandName, boolean bootSplash,
++                   boolean ambientGlow, boolean headerPills, int dockTopDp, boolean builtinWallpaper,
++                   boolean uiSounds, boolean moveOnlySounds) {
+         this.inputKeycodes = inputKeycodes;
+         this.appKeys = Collections.unmodifiableList(appKeys);
+         this.dockApps = Collections.unmodifiableList(dockApps);
++        this.homeApps = Collections.unmodifiableList(homeApps);
+         this.fillDock = fillDock;
+         this.hiddenApps = Collections.unmodifiableList(hiddenApps);
+         this.liveTvPackage = liveTvPackage;
+@@ -156,6 +177,14 @@ final class Config {
+         this.festival = festival;
+         this.raceCalendar = Collections.unmodifiableList(raceCalendar);
+         this.cinematicHome = cinematicHome;
++        this.brandName = brandName;
++        this.bootSplash = bootSplash;
++        this.ambientGlow = ambientGlow;
++        this.headerPills = headerPills;
++        this.dockTopDp = dockTopDp;
++        this.builtinWallpaper = builtinWallpaper;
++        this.uiSounds = uiSounds;
++        this.moveOnlySounds = moveOnlySounds;
+     }
+ 
+     /** The folder the theme tools push into; null when external storage is unavailable. */
+@@ -166,6 +195,7 @@ final class Config {
+     static Config load(Context ctx) {
+         Resources res = ctx.getResources();
+         List<String> dock = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.dock_apps)));
++        List<String> homeApps = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.home_apps)));
+         boolean fillDock = res.getBoolean(R.bool.fill_dock);
+         List<String> hidden = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.hidden_apps)));
+         String liveTv = res.getString(R.string.live_tv_package).trim();
+@@ -198,6 +228,14 @@ final class Config {
+         int[] inputKeycodes = res.getIntArray(R.array.input_key_keycodes);
+         List<String> appKeys = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.app_keys)));
+         boolean cinematic = res.getBoolean(R.bool.cinematic_home);
++        String brandName = res.getString(R.string.brand_name).trim();
++        boolean bootSplash = res.getBoolean(R.bool.boot_splash);
++        boolean ambientGlow = res.getBoolean(R.bool.ambient_glow);
++        boolean headerPills = res.getBoolean(R.bool.header_pills);
++        int dockTopDp = res.getInteger(R.integer.dock_top_dp);
++        boolean builtinWallpaper = res.getBoolean(R.bool.builtin_wallpaper);
++        boolean uiSounds = res.getBoolean(R.bool.ui_sounds);
++        boolean moveOnlySounds = res.getBoolean(R.bool.ui_move_only);
+         boolean applied = false;
+ 
+         File dir = dir(ctx);
+@@ -206,6 +244,7 @@ final class Config {
+         if (json != null) {
+             applied = true;
+             dock = stringList(json, "dock_apps", dock);
++            homeApps = stringList(json, "home_apps", homeApps);
+             fillDock = bool(json, "fill_dock", fillDock);
+             hidden = stringList(json, "hidden_apps", hidden);
+             liveTv = string(json, "live_tv_package", liveTv);
+@@ -238,6 +277,14 @@ final class Config {
+             inputKeycodes = intArray(json, "input_key_keycodes", inputKeycodes);
+             appKeys = stringList(json, "app_keys", appKeys);
+             cinematic = bool(json, "cinematic_home", cinematic);
++            brandName = string(json, "brand_name", brandName).trim();
++            bootSplash = bool(json, "boot_splash", bootSplash);
++            ambientGlow = bool(json, "ambient_glow", ambientGlow);
++            headerPills = bool(json, "header_pills", headerPills);
++            dockTopDp = integer(json, "dock_top_dp", dockTopDp, -1, 1080);
++            builtinWallpaper = bool(json, "builtin_wallpaper", builtinWallpaper);
++            uiSounds = bool(json, "ui_sounds", uiSounds);
++            moveOnlySounds = bool(json, "ui_move_only", moveOnlySounds);
+         }
+         // A theme push or reset invalidates choices made on the TV. On first use, remember the
+         // current theme without clearing choices from an older launcher version.
+@@ -284,14 +331,16 @@ final class Config {
+         Festival festival = json == null ? Festival.NONE : Festival.parse(string(json, "festival", ""),
+                 string(json, "festival_until", ""), string(json, "greeting", ""), string(json, "accent_color", ""));
+ 
+-        return new Config(dock, fillDock, hidden, liveTv, liveTvAction, packageMap(launchActions), packageMap(appLabels),
++        return new Config(dock, homeApps, fillDock, hidden, liveTv, liveTvAction, packageMap(launchActions), packageMap(appLabels),
+                 packageMap(appBanners), panelService,
+                 panelAction, inputAction,
+                 Math.max(1, columns), Math.max(0, rowsBelow), animations, advancedEffects,
+                 shamsi, greetingName, moduleCards, reducedMotion, dockTitle, dockRow, reorderButton, vpn, homeSettings, showStats, library, background,
+                 Math.max(0, Math.min(100, skyIntensity)), settingsKeycodes, settingsKeyPanel, wallpaperEnabled, wallpaper,
+                 wallpapers, rotationMinutes, wallpaperDim, applied,
+-                festival, inputKeycodes, appKeys, json == null ? Collections.emptyList() : raceCalendar(json), cinematic);
++                festival, inputKeycodes, appKeys, json == null ? Collections.emptyList() : raceCalendar(json), cinematic,
++                brandName, bootSplash && !brandName.isEmpty(), ambientGlow, headerPills, dockTopDp, builtinWallpaper,
++                uiSounds, moveOnlySounds);
+     }
+ 
+     /**
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/DockDecoration.java b/launcher/app/src/main/java/com/gathin/tvhome/DockDecoration.java
+index 2961c32c..fe6084d5 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/DockDecoration.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/DockDecoration.java
+@@ -9,23 +9,33 @@ import android.view.View;
+ import androidx.annotation.NonNull;
+ import androidx.recyclerview.widget.RecyclerView;
+ 
+-/** Draws the tvOS style lighter band behind the first (dock) row and adds a gap below it. */
++/**
++ * Draws the band behind the first (dock) row and adds a gap below it. The default band is DreamOS glass
++ * (GlassDrawable) with 35px corners, 40px / 41.5px padding left and right of the tiles and 28px / 29px above
++ * and below them on the 1080p design.
++ */
+ public class DockDecoration extends RecyclerView.ItemDecoration {
+ 
+     private final int dockSize;
+     private final float density;
++    private final boolean translucent;
+     private final Paint band = new Paint(Paint.ANTI_ALIAS_FLAG);
+     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+     private final RectF rect = new RectF();
++    private final GlassDrawable glass;
++    private final Rect glassBounds = new Rect();
+ 
+     /** @param translucent the cinematic shelf's band: the artwork and the glow show through it. */
+     DockDecoration(int dockSize, float density, boolean translucent) {
+         this.dockSize = dockSize;
+         this.density = density;
+-        band.setColor(translucent ? 0x8C121014 : 0xFF141416);
++        this.translucent = translucent;
+         edge.setStyle(Paint.Style.STROKE);
+         edge.setStrokeWidth(density);
+-        edge.setColor(translucent ? 0x26FFFFFF : 0x1FFFFFFF);
++        band.setColor(0x8C121014);
++        edge.setColor(0x26FFFFFF);
++        // A wider end radius makes the panel's left and right caps flow into its long edges.
++        glass = translucent ? null : new GlassDrawable(density, 28f * density);
+     }
+ 
+     @Override
+@@ -34,12 +44,16 @@ public class DockDecoration extends RecyclerView.ItemDecoration {
+         int pos = parent.getChildAdapterPosition(view);
+         if (pos >= 0 && pos < dockSize) {
+             outRect.top = (int) (6 * density);
+-            outRect.bottom = (int) (12 * density);
++            // Leave a deliberate clear strip after the dock so the next app row cannot peek into the
++            // cinematic first screen; it scrolls into view when Down is pressed.
++            outRect.bottom = (int) (30 * density);
+         }
+     }
+ 
+     @Override
+     public void onDraw(@NonNull Canvas c, @NonNull RecyclerView parent, @NonNull RecyclerView.State state) {
++        // The glass band belongs to the parked dock only; do not leave an empty panel behind while the app grid scrolls.
++        if (parent.computeVerticalScrollOffset() > 0) return;
+         boolean any = false;
+         for (int i = 0; i < parent.getChildCount(); i++) {
+             View child = parent.getChildAt(i);
+@@ -60,10 +74,17 @@ public class DockDecoration extends RecyclerView.ItemDecoration {
+             }
+         }
+         if (!any) return;
+-        float pad = 14 * density;
+-        rect.inset(-pad, -pad);
+-        float radius = 26 * density;
+-        c.drawRoundRect(rect, radius, radius, band);
+-        c.drawRoundRect(rect, radius, radius, edge);
++        if (translucent) {
++            rect.inset(-14 * density, -14 * density);
++            float radius = 26 * density;
++            c.drawRoundRect(rect, radius, radius, band);
++            c.drawRoundRect(rect, radius, radius, edge);
++            return;
++        }
++        // Include the app names beneath the icon artwork inside the same liquid-glass band.
++        glassBounds.set(Math.round(rect.left - 20 * density), Math.round(rect.top - 8 * density),
++                Math.round(rect.right + 20.75f * density), Math.round(rect.bottom + 25 * density));
++        glass.setBounds(glassBounds);
++        glass.draw(c);
+     }
+ }
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/GlassView.java b/launcher/app/src/main/java/com/gathin/tvhome/GlassView.java
+index 6479ada0..a93e7524 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/GlassView.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/GlassView.java
+@@ -2,21 +2,17 @@ package com.gathin.tvhome;
+ 
+ import android.content.Context;
+ import android.graphics.Canvas;
+-import android.graphics.LinearGradient;
+ import android.graphics.Paint;
+ import android.graphics.RectF;
+-import android.graphics.Shader;
+ import android.util.AttributeSet;
+ import android.view.View;
+ 
+ /**
+- * A translucent glass slab: soft sheen fill, bright top specular, crisp rim and a faint outer glow.
++ * A crisp focus rim and faint outer glow over a solid tile. The dock's separate panel keeps its liquid glass.
+  * One instance floats over the grid and is moved with spring animations between tiles.
+  */
+ public class GlassView extends View {
+ 
+-    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+-    private final Paint specular = new Paint(Paint.ANTI_ALIAS_FLAG);
+     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+     private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+     private final RectF rect = new RectF();
+@@ -25,15 +21,15 @@ public class GlassView extends View {
+     /** Glow colour as 0xRRGGBB: white normally, a festival's accent (diya gold) while a festive skin is on. */
+     private int glowRgb = 0xFFFFFF;
+     /** Glow strength: the white glow stays faint, a coloured one needs more alpha to read as warm light. */
+-    private int glowAlpha = 0x30;
++    private int glowAlpha = 0x0C;
+ 
+     public GlassView(Context context, AttributeSet attrs) {
+         super(context, attrs);
+         density = getResources().getDisplayMetrics().density;
+         radius = 20f * density;
+         rim.setStyle(Paint.Style.STROKE);
+-        rim.setStrokeWidth(1.5f * density);
+-        rim.setColor(0xCCFFFFFF);
++        rim.setStrokeWidth(0.9f * density);
++        rim.setColor(0xA6FFFFFF);
+         glow.setStyle(Paint.Style.STROKE);
+         // Cache the slab as a texture. The spring only changes translation, so the GPU can
+         // move it without replaying clipPath and the glow on every frame. That path is
+@@ -45,8 +41,8 @@ public class GlassView extends View {
+     void setAccent(int argb) {
+         if (argb == 0) {
+             glowRgb = 0xFFFFFF;
+-            glowAlpha = 0x30;
+-            rim.setColor(0xCCFFFFFF);
++            glowAlpha = 0x0C;
++            rim.setColor(0xA6FFFFFF);
+         } else {
+             glowRgb = argb & 0xFFFFFF;
+             glowAlpha = 0x70;
+@@ -63,13 +59,6 @@ public class GlassView extends View {
+         invalidate();
+     }
+ 
+-    @Override
+-    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+-        super.onSizeChanged(w, h, oldw, oldh);
+-        fill.setShader(new LinearGradient(0, 0, 0, h, 0x3DFFFFFF, 0x12FFFFFF, Shader.TileMode.CLAMP));
+-        specular.setShader(new LinearGradient(0, 0, 0, h * 0.45f, 0x66FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+-    }
+-
+     @Override
+     protected void onDraw(Canvas canvas) {
+         float inset = 6f * density;   // room for the glow
+@@ -84,15 +73,6 @@ public class GlassView extends View {
+             canvas.drawRoundRect(rect.left - o, rect.top - o, rect.right + o, rect.bottom + o, radius + o, radius + o, glow);
+         }
+ 
+-        canvas.drawRoundRect(rect, radius, radius, fill);
+-
+-        // Sheen across the top 45%: clipRect stays on the GPU (clipPath did not on the MT5895) and
+-        // the round rect under it keeps the top corners rounded with a flat bottom edge.
+-        canvas.save();
+-        canvas.clipRect(rect.left, rect.top, rect.right, rect.top + rect.height() * 0.45f);
+-        canvas.drawRoundRect(rect, radius, radius, specular);
+-        canvas.restore();
+-
+         canvas.drawRoundRect(rect, radius, radius, rim);
+     }
+ }
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java b/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java
+index c38133ee..1733a970 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java
+@@ -50,7 +50,6 @@ import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.KeyEvent;
+ import android.view.View;
+-import android.view.SoundEffectConstants;
+ import android.view.ViewGroup;
+ import android.view.Window;
+ import android.view.animation.AnimationUtils;
+@@ -68,6 +67,7 @@ import androidx.dynamicanimation.animation.FloatPropertyCompat;
+ import androidx.dynamicanimation.animation.SpringAnimation;
+ import androidx.dynamicanimation.animation.SpringForce;
+ import androidx.recyclerview.widget.GridLayoutManager;
++import androidx.recyclerview.widget.LinearLayoutManager;
+ import androidx.recyclerview.widget.RecyclerView;
+ 
+ import java.io.File;
+@@ -95,7 +95,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+     static int COLUMNS = 4;
+     private boolean rtlAppGrid;
+     private static final long MINUTE_MS = 60_000L;
++    private static final long CLOCK_REFRESH_MS = 1_000L;
+     private static final long STATS_MS = 10_000L;
++    /** boot_splash: how long after the TV is switched on a resume of Home still counts as switching on. */
++    private static final long SPLASH_WINDOW_MS = 15_000L;
++    /** boot_splash: from the name starting to fade in until Home starts to show through. */
++    private static final long SPLASH_HOLD_MS = 2_700L;
++    /** The boot (Settings.Global.BOOT_COUNT) the splash was last shown for, so it shows once per boot. */
++    private static final String SPLASH_BOOT_KEY = "splash_boot";
++    private static final String DOCK_ORDER_CONFIG_KEY = "dock_order_config_version";
+     private String liveTvPkg;
+     private String liveTvAction;
+     private String inputAction;
+@@ -104,6 +112,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+ 
+     private AppAdapter adapter;
+     private RecyclerView grid;
++    /** Top padding that parks the dock row; lower-grid mode uses a compact top inset. */
++    private int dockGridPaddingTop = -1;
++    private int dockGridPaddingBottom = -1;
++    private boolean lowerGridMode;
+     private FrameLayout root;
+     private WallpaperPlayer wallpaperPlayer;
+     private GlassView glass;
+@@ -131,6 +143,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+     private TextView greeting;
+     private View btnInputs;
+     private TextView btnWifi;
++    private View btnApps;
++    private TextView weatherLine;
++    private TextView headerClock;
++    private TextView headerDate;
+     private TextView shamsiDate;
+     private TextView stats;
+     private List<RaceWeekend.Race> raceCalendar;
+@@ -139,8 +155,43 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+     /** config.xml show_stats, overridable by a theme. Off: the line is gone and nothing is read. */
+     private boolean showStats;
+     private boolean shamsi;
++    /** header_pills: the Inputs and Wi-Fi pills next to Settings. */
++    private boolean headerPills = true;
++    private boolean statusHeaderIcons;
++    private boolean headerInputButton;
++    private boolean showWeather;
++    private String weatherCity;
++    private long lastWeatherFetchAt;
+     /** greeting_name: said after the greeting, which is shown in capitals. */
+     private String greetingName = "";
++    /** boot_splash: brand_name over black when the TV is switched on (see showSplash). */
++    private boolean bootSplash;
++    private View splash;
++    /** builtin_wallpaper: the blurred background shown below the dock, and the sharp one it replaces. */
++    private ImageView wallpaperBlur;
++    private android.graphics.drawable.Drawable sharpWallpaper;
++    private View leftBlock;
++    private boolean scrolledDown;
++    /** ui_sounds; null when off. */
++    private UiSounds sounds;
++    /** When the last D-pad key went down: a focus change this soon after it is the remote's move, not code's. */
++    private long navKeyAt;
++    private int navKeyCode = KeyEvent.KEYCODE_UNKNOWN;
++    private TextView splashName;
++    /** True from showSplash until the fade-out starts; keys only skip the splash meanwhile. */
++    private boolean splashShowing;
++    /** A resume before this (elapsedRealtime) shows the splash: set at a new boot and when the screen wakes. */
++    private long splashWindowEnd;
++    private boolean resumed;
++    private final BroadcastReceiver screenOnReceiver = new BroadcastReceiver() {
++        @Override
++        public void onReceive(Context context, Intent intent) {
++            // A TV woken from standby with Home already in front may resume before or after this arrives.
++            splashWindowEnd = SystemClock.elapsedRealtime() + SPLASH_WINDOW_MS;
++            if (resumed) showSplash();
++        }
++    };
++    private final Runnable endSplash = () -> hideSplash(600);
+     /** Optional time-of-day backdrop (config.xml, sky_intensity); 0 keeps it hidden. */
+     private SkyView sky;
+     private String vpnApp;
+@@ -209,6 +260,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+     private RecyclerView.OnScrollListener pendingFocusScroll;
+ 
+     private final Handler handler = new Handler(Looper.getMainLooper());
++    private RecyclerView recentRow;
+     /** Refreshes the network pill when the connection changes: at boot Wi-Fi often connects after Home is shown. */
+     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
+         @Override
+@@ -256,22 +308,101 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+             if (appLibrary != null) appLibrary.refresh();
+         }
+     };
++    private final BroadcastReceiver clockChangeReceiver = new BroadcastReceiver() {
++        @Override
++        public void onReceive(Context context, Intent intent) {
++            if (!resumed) return;
++            refreshHeaderClock();
++            updateGreeting();
++            updateRace();
++            sky.update();
++            wallpaperPlayer.update();
++            scheduleMinuteTick();
++        }
++    };
+     private final Runnable minuteTick = new Runnable() {
+         @Override
+         public void run() {
++            refreshHeaderClock();
+             updateGreeting();
+             updateRace();
+             updateWifiLabel();
+             sky.update();
+             wallpaperPlayer.update();
+-            handler.postDelayed(this, MINUTE_MS);
++            scheduleMinuteTick();
+         }
+     };
+ 
++    /** Refresh the visible clock each second; minute-only work stays on the minute boundary. */
++    private final Runnable clockTick = new Runnable() {
++        @Override
++        public void run() {
++            if (!resumed) return;
++            refreshHeaderClock();
++            handler.postDelayed(this, CLOCK_REFRESH_MS);
++        }
++    };
++
++    private void scheduleClockTick() {
++        handler.removeCallbacks(clockTick);
++        if (resumed) handler.postDelayed(clockTick, CLOCK_REFRESH_MS);
++    }
++
++    /** Keep the minute display aligned to the wall clock rather than drifting from the last resume. */
++    private void scheduleMinuteTick() {
++        handler.removeCallbacks(minuteTick);
++        long untilBoundary = MINUTE_MS - (System.currentTimeMillis() % MINUTE_MS);
++        handler.postDelayed(minuteTick, untilBoundary + 25L);
++    }
++
++    /** Format the header from the system clock; this also works on Android 9 TV builds with a stalled TextClock. */
++    private void refreshHeaderClock() {
++        java.util.Date now = new java.util.Date();
++        if (headerClock != null) {
++            String pattern = android.text.format.DateFormat.is24HourFormat(this) ? "HH:mm" : "h:mm";
++            headerClock.setText(android.text.format.DateFormat.format(pattern, now));
++        }
++        if (headerDate != null) {
++            headerDate.setText(android.text.format.DateFormat.format(getString(R.string.date_format_home), now));
++        }
++    }
++
++    /**
++     * design_width_dp: scale the activity's density so the screen is that many dp wide, before any resource is
++     * read. A no-op on TVs that already match (1080p at 320 dpi, 720p at 213 dpi).
++     */
++    @Override
++    protected void attachBaseContext(Context base) {
++        super.attachBaseContext(base);
++        int designWidthDp = base.getResources().getInteger(R.integer.design_width_dp);
++        if (designWidthDp <= 0) return;
++        android.util.DisplayMetrics dm = base.getResources().getDisplayMetrics();
++        int widthPx = Math.max(dm.widthPixels, dm.heightPixels), heightPx = Math.min(dm.widthPixels, dm.heightPixels);
++        int dpi = Math.round(widthPx * 160f / designWidthDp);
++        if (Math.abs(dpi - dm.densityDpi) <= 1) return;
++        android.content.res.Configuration c = new android.content.res.Configuration();
++        c.densityDpi = dpi;
++        c.screenWidthDp = designWidthDp;
++        c.screenHeightDp = Math.round(heightPx * 160f / dpi);
++        c.smallestScreenWidthDp = c.screenHeightDp;
++        applyOverrideConfiguration(c);
++    }
++
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
+         super.onCreate(savedInstanceState);
+         setContentView(R.layout.activity_main);
++        IntentFilter clockChanges = new IntentFilter();
++        clockChanges.addAction(Intent.ACTION_TIME_TICK);
++        clockChanges.addAction(Intent.ACTION_TIME_CHANGED);
++        clockChanges.addAction(Intent.ACTION_TIMEZONE_CHANGED);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++            registerReceiver(clockChangeReceiver, clockChanges, Context.RECEIVER_NOT_EXPORTED);
++        } else {
++            registerReceiver(clockChangeReceiver, clockChanges);
++        }
++        headerClock = findViewById(R.id.clock);
++        headerDate = findViewById(R.id.date);
+         density = getResources().getDisplayMetrics().density;
+         // config.xml, overlaid by config.json from a pushed theme (see Config and tools/theme.sh).
+         Config cfg = Config.load(this);
+@@ -292,12 +423,26 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+ 
+         root = findViewById(R.id.root);
+         root.setBackgroundColor(cfg.backgroundColor);
++        // A theme wallpaper is drawn over this one (WallpaperPlayer adds it as the bottom child).
++        if (cfg.builtinWallpaper) root.setBackgroundResource(R.drawable.home_wallpaper);
++        leftBlock = findViewById(R.id.leftBlock);
++        // Below the dock the built-in wallpaper turns into its blurred twin, baked from the design's bokeh
++        // shader: a live blur is out of reach for the Mali-470. Not over a theme's own wallpaper.
++        if (cfg.builtinWallpaper && cfg.wallpapers.isEmpty()) {
++            sharpWallpaper = root.getBackground();
++            wallpaperBlur = findViewById(R.id.wallpaperBlur);
++            wallpaperBlur.setImageResource(R.drawable.home_wallpaper_blur);
++            // One bitmap: its alpha can be applied while drawing, without a full-screen offscreen buffer.
++            wallpaperBlur.forceHasOverlappingRendering(false);
++        }
+         wallpaperPlayer = new WallpaperPlayer(this, root, cfg);
+         sky = findViewById(R.id.sky);
+         sky.setIntensity(cfg.skyIntensity);
+         glass = findViewById(R.id.glass);
+         if (festive) glass.setAccent(festival.accentColor());
+         ambient = findViewById(R.id.ambient);
++        // ambient_glow false: the glow is still worked out, but never drawn.
++        if (!cfg.ambientGlow) ambient.setVisibility(View.GONE);
+         // The glow is one bitmap, so its alpha can be applied while drawing it. Otherwise every frame of
+         // a fade renders it into a full-screen offscreen buffer first.
+         ambient.forceHasOverlappingRendering(false);
+@@ -316,7 +461,57 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         if (!cfg.dockTitle) hero.setVisibility(View.GONE);
+         greeting = findViewById(R.id.greeting);
+         greetingColor = greeting.getCurrentTextColor();
++        if (!cfg.brandName.isEmpty()) {
++            TextView brand = findViewById(R.id.brand);
++            brand.setText(cfg.brandName);
++            brand.setVisibility(View.VISIBLE);
++        }
++        splash = findViewById(R.id.splash);
++        splashName = findViewById(R.id.splashName);
++        if (cfg.uiSounds) {
++            sounds = new UiSounds(this, cfg.moveOnlySounds);
++            root.getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> {
++                if (was != null && now != null && SystemClock.elapsedRealtime() - navKeyAt < 300
++                        && navKeyCode >= KeyEvent.KEYCODE_DPAD_UP && navKeyCode <= KeyEvent.KEYCODE_DPAD_RIGHT) {
++                    sounds.move();
++                }
++            });
++        }
++        bootSplash = cfg.bootSplash;
++        if (bootSplash) {
++            splashName.setText(cfg.brandName);
++            IntentFilter screenOn = new IntentFilter(Intent.ACTION_SCREEN_ON);
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++                registerReceiver(screenOnReceiver, screenOn, Context.RECEIVER_NOT_EXPORTED);
++            } else {
++                registerReceiver(screenOnReceiver, screenOn);
++            }
++            int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1);
++            if (boot != getPreferences(MODE_PRIVATE).getInt(SPLASH_BOOT_KEY, -2)) {
++                getPreferences(MODE_PRIVATE).edit().putInt(SPLASH_BOOT_KEY, boot).apply();
++                splashWindowEnd = SystemClock.elapsedRealtime() + SPLASH_WINDOW_MS;
++                // Black from the first frame: the boot animation ends on it, and Home never flashes first.
++                splash.setVisibility(View.VISIBLE);
++            }
++        }
+         btnWifi = findViewById(R.id.btnWifi);
++        headerPills = cfg.headerPills;
++        statusHeaderIcons = getResources().getBoolean(R.bool.status_header_icons);
++        headerInputButton = getResources().getBoolean(R.bool.header_input_button);
++        showWeather = getResources().getBoolean(R.bool.show_weather);
++        weatherCity = getString(R.string.weather_city).trim();
++        weatherLine = findViewById(R.id.weatherLine);
++        showWeather = showWeather && !weatherCity.isEmpty();
++        if (showWeather) {
++            weatherLine.setVisibility(View.VISIBLE);
++            weatherLine.setText(R.string.weather_loading);
++        } else {
++            weatherLine.setVisibility(View.GONE);
++        }
++        if (!headerPills) btnWifi.setVisibility(View.GONE);
++        if (statusHeaderIcons) {
++            setupHeaderIcon(btnWifi, getString(R.string.wifi));
++        }
+         shamsiDate = findViewById(R.id.shamsiDate);
+         stats = findViewById(R.id.stats);
+         raceCalendar = cfg.raceCalendar;
+@@ -337,6 +532,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         moduleCards = cfg.moduleCards;
+         hiddenApps = new HashSet<>(cfg.hiddenApps);
+ 
++        recentRow = findViewById(R.id.recentRow);
++        recentRow.setLayoutManager(new LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false));
+         grid = findViewById(R.id.grid);
+         rtlAppGrid = getResources().getBoolean(R.bool.rtl_app_grid);
+         // Mirror only the app grid; the header and other locales keep their own layouts.
+@@ -365,11 +562,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+                 // A row already fully on screen stays put, even inside the bottom padding (the last row
+                 // rows_below_dock leaves visible ends there; nudging it up was the bug). A row that has to scroll
+                 // in still stops at the padding line, clear of the screen edge, as before.
+-                int limitBottom = getHeight() - getPaddingBottom();
++                int limitTop = getClipToPadding() ? getPaddingTop() : 0;
++                int limitBottom = getHeight() - (getClipToPadding() ? getPaddingBottom() : 0);
+                 int dy;
+-                if (top < 0) dy = top;
+-                else if (bottom <= getHeight()) dy = 0;
+-                else dy = Math.min(top, bottom - limitBottom);
++                if (top < limitTop) dy = top - limitTop;
++                else if (bottom <= limitBottom) dy = 0;
++                else dy = bottom - limitBottom;
+                 if (dy == 0) return false;
+                 if (immediate || reducedMotion || !animations) parent.scrollBy(0, dy);
+                 else parent.smoothScrollBy(0, dy);
+@@ -403,7 +601,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         adapter = new AppAdapter(this, this, COLUMNS, cfg);
+         dockApps = cfg.dockApps;
+         fillDockLeavesSlots = !cfg.fillDock;
+-        adapter.setSavedOrder(Order.ranks(Order.load(Order.file(this)), dockApps));
++        File savedOrderFile = Order.file(this);
++        Order savedOrder = Order.load(savedOrderFile);
++        if (getPreferences(MODE_PRIVATE).getInt(DOCK_ORDER_CONFIG_KEY, 0) < 1) {
++            Order configuredOrder = Order.withConfiguredDockOrder(savedOrder, dockApps);
++            boolean saved = savedOrder == null || configuredOrder == savedOrder
++                    || Order.save(savedOrderFile, configuredOrder);
++            savedOrder = configuredOrder;
++            if (saved) getPreferences(MODE_PRIVATE).edit().putInt(DOCK_ORDER_CONFIG_KEY, 1).apply();
++        }
++        adapter.setSavedOrder(Order.ranks(savedOrder, dockApps));
+         grid.setAdapter(adapter);
+ 
+         // tvOS layout: push the dock row towards the bottom of the screen, leaving room for
+@@ -426,7 +633,18 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+             if (MainActivity.this.dockRow && cfg.dockTitle && rowsBelowDock > 0) want = Math.max(want, (int) (AppAdapter.TITLE_ROOM_DP * density));
+             // No dock to push down: the grid starts at the top, with room for the first row's zoom and glass.
+             if (!MainActivity.this.dockRow) want = (int) (AppAdapter.TOP_ROOM_DP * density);
+-            if (grid.getPaddingTop() != want) {
++            // dock_top_dp: the dock tiles' top edge at a fixed height on the screen. The first card sits under
++            // the grid's top padding, DockDecoration's 6dp and the item's own 8dp.
++            if (MainActivity.this.dockRow && cfg.dockTopDp >= 0) {
++                int[] at = new int[2];
++                grid.getLocationInWindow(at);
++                want = Math.max(0, Math.round(cfg.dockTopDp * density) - at[1] - Math.round((6 + 8) * density));
++            }
++            if (!lowerGridMode) {
++                dockGridPaddingTop = want;
++                dockGridPaddingBottom = grid.getPaddingBottom();
++            }
++            if (!lowerGridMode && grid.getPaddingTop() != want) {
+                 grid.setPadding(grid.getPaddingLeft(), want, grid.getPaddingRight(), grid.getPaddingBottom());
+             }
+             // Cold start or column count > 4: the first focus can run before the grid has its final width or
+@@ -434,6 +652,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+             grid.post(this::refitGlass);
+         });
+ 
++        grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
++            @Override
++            public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
++                setScrolledDown(rv.computeVerticalScrollOffset() > 0);
++            }
++        });
++
+         // Keep the glass glued to its tile while the grid scrolls.
+         grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
+             @Override
+@@ -465,23 +690,41 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+                 s.setSpring(new SpringForce().setStiffness(1400f).setDampingRatio(0.95f));
+                 s.setMinimumVisibleChange(1.5f);
+             } else {
+-                s.setSpring(new SpringForce().setStiffness(advancedEffects ? 320f : 260f)
+-                        .setDampingRatio(advancedEffects ? 0.76f : 0.58f));
++                // Critically damped: the highlight glides to the tile and stops there, with no overshoot or bounce.
++                s.setSpring(new SpringForce().setStiffness(600f).setDampingRatio(SpringForce.DAMPING_RATIO_NO_BOUNCY));
++                s.setMinimumVisibleChange(1f);
+             }
+         }
+ 
+         btnInputs = findViewById(R.id.btnInputs);
++        btnApps = findViewById(R.id.btnApps);
+         View btnSettings = findViewById(R.id.btnSettings);
+         btnInputs.setOnClickListener(v -> showInputs());
++        btnApps.setOnClickListener(v -> openPictureSettings());
++        if (statusHeaderIcons) setupHeaderIcon((TextView) btnApps, getString(R.string.picture_settings));
+         btnWifi.setOnClickListener(v -> openNetworkPill());
+         btnWifi.setOnLongClickListener(v -> {
+             open(systemIntent(Settings.ACTION_WIFI_SETTINGS));
+             return true;
+         });
++        // The glass is drawn in code (GlassDrawable blurs its edge once); focused, the button turns white.
++        if (statusHeaderIcons) {
++            ((TextView) btnSettings).setBackgroundResource(R.drawable.header_icon_bg);
++            setupHeaderIcon((TextView) btnSettings, getString(R.string.settings));
++        } else {
++            android.graphics.drawable.StateListDrawable settingsBg = new android.graphics.drawable.StateListDrawable();
++            settingsBg.addState(new int[]{android.R.attr.state_focused}, getDrawable(R.drawable.glass_button_focused));
++            settingsBg.addState(new int[0], new GlassDrawable(density, 17.5f * density));
++            btnSettings.setBackground(settingsBg);
++        }
+         btnSettings.setOnClickListener(v -> open(systemIntent(Settings.ACTION_SETTINGS)));
+         btnReorder = findViewById(R.id.btnReorder);
+         btnReorder.setOnClickListener(v -> toggleReorder());
+         btnReorder.setVisibility(cfg.reorderButton ? View.VISIBLE : View.GONE);
++        if (statusHeaderIcons) {
++            ((TextView) btnReorder).setBackgroundResource(R.drawable.header_icon_bg);
++            setupHeaderIcon((TextView) btnReorder, getString(R.string.reorder));
++        }
+         btnSettings.setOnLongClickListener(v -> {
+             showSettingsMenu();
+             return true;
+@@ -499,17 +742,19 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+                 return true;
+             }
+             int firstButton = btnInputs.getVisibility() == View.VISIBLE ? R.id.btnInputs : R.id.btnWifi;
+-            int leftButton = rtlMenuBar ? R.id.btnSettings : firstButton;
+-            int rightButton = rtlMenuBar ? firstButton : R.id.btnSettings;
++            int rightmostButton = statusHeaderIcons ? R.id.btnReorder : R.id.btnSettings;
++            int leftButton = rtlMenuBar ? rightmostButton : firstButton;
++            int rightButton = rtlMenuBar ? firstButton : rightmostButton;
+             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return v.getId() == leftButton;
+             return keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && v.getId() == rightButton;
+         };
+         btnInputs.setOnKeyListener(pillKeys);
+         btnWifi.setOnKeyListener(pillKeys);
++        btnApps.setOnKeyListener(pillKeys);
+         btnSettings.setOnKeyListener(pillKeys);
+         btnReorder.setOnKeyListener(pillKeys);
+         if (advancedEffects) {
+-            for (View button : new View[]{btnInputs, btnWifi, btnReorder, btnSettings}) {
++            for (View button : new View[]{btnInputs, btnWifi, btnApps, btnReorder, btnSettings}) {
+                 button.setOnFocusChangeListener((view, focused) -> view.animate()
+                         .scaleX(focused ? 1.04f : 1f).scaleY(focused ? 1.04f : 1f)
+                         .setDuration(160).start());
+@@ -589,14 +834,25 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+             reloadApps(true);
+         }
+         rebuildOnResume = false;
++        resumed = true;
++        if (bootSplash) {
++            if (SystemClock.elapsedRealtime() < splashWindowEnd) showSplash();
++            else if (!splashShowing) splash.setVisibility(View.GONE);
++        }
+         updateGreeting();
++        refreshHeaderClock();
++        // Home can come back already scrolled to the top without a scroll event (a rebuild): match the background.
++        grid.post(() -> setScrolledDown(grid.computeVerticalScrollOffset() > 0));
+         updateRace();
+         updateWifiLabel();
+         updateInputsButton();
+         if (showStats) startStats();
++        if (showWeather) refreshWeather();
++        refreshRecentApps();
+         sky.update();
+         wallpaperPlayer.start();
+-        handler.postDelayed(minuteTick, MINUTE_MS);
++        scheduleMinuteTick();
++        scheduleClockTick();
+         if (festive && diya != null) {
+             diya.start();
+             LocalDate today = LocalDate.now();
+@@ -692,6 +948,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+     @Override
+     protected void onPause() {
+         super.onPause();
++        resumed = false;
++        // Another app or an input took over (or a key skipped it): the splash never waits behind it.
++        if (bootSplash) {
++            handler.removeCallbacks(endSplash);
++            splash.animate().cancel();
++            splashShowing = false;
++            splash.setVisibility(View.GONE);
++        }
+         endReorder();   // Home or another app while reordering keeps the order so far
+         wallpaperPlayer.stop();
+         stopAmbientAnimation();
+@@ -699,6 +963,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         ambient.animate().cancel();
+         heroArt.animate().cancel();
+         handler.removeCallbacks(minuteTick);
++        handler.removeCallbacks(clockTick);
+         stopStats();
+         if (diya != null) diya.stop();
+         cancelPendingFocusScroll();
+@@ -727,6 +992,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+     @Override
+     protected void onDestroy() {
+         super.onDestroy();
++        unregisterReceiver(clockChangeReceiver);
++        if (bootSplash) unregisterReceiver(screenOnReceiver);
++        if (sounds != null) sounds.release();
+         wallpaperPlayer.close();
+         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+         TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
+@@ -755,6 +1023,64 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         return false;
+     }
+ 
++    // ---- blurred background below the dock ---------------------------------------------------------
++
++    /**
++     * Below the dock: the blurred wallpaper fades in and the brand and clock fade out; back on the dock, the
++     * reverse. Once the blur is fully in, the sharp wallpaper under it is no longer drawn, so the GPU still
++     * paints one full-screen picture per frame.
++     */
++    private void setScrolledDown(boolean down) {
++        if (wallpaperBlur == null || down == scrolledDown) return;
++        scrolledDown = down;
++        long ms = !animations ? 0 : reducedMotion ? 150 : 300;
++        wallpaperBlur.animate().cancel();
++        leftBlock.animate().cancel();
++        if (down) {
++            wallpaperBlur.setVisibility(View.VISIBLE);
++            wallpaperBlur.animate().alpha(1f).setDuration(ms).withEndAction(() -> root.setBackground(null)).start();
++        } else {
++            root.setBackground(sharpWallpaper);
++            wallpaperBlur.animate().alpha(0f).setDuration(ms)
++                    .withEndAction(() -> wallpaperBlur.setVisibility(View.GONE)).start();
++        }
++        leftBlock.animate().alpha(down ? 0f : 1f).setDuration(ms).start();
++    }
++
++    // ---- boot splash -----------------------------------------------------------------------------
++
++    /** brand_name fades in on black, holds, and Home fades in under it. Any key but volume skips the rest. */
++    private void showSplash() {
++        if (sounds != null) sounds.startup();
++        splashWindowEnd = 0;
++        splashShowing = true;
++        handler.removeCallbacks(endSplash);
++        splash.animate().cancel();
++        splashName.animate().cancel();
++        splash.setAlpha(1f);
++        splash.setVisibility(View.VISIBLE);
++        splashName.setAlpha(0f);
++        splashName.setScaleX(0.96f);
++        splashName.setScaleY(0.96f);
++        splashName.animate().alpha(1f).scaleX(1f).scaleY(1f)
++                .setDuration(reducedMotion || !animations ? 300 : 900)
++                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
++        handler.postDelayed(endSplash, SPLASH_HOLD_MS);
++    }
++
++    private void hideSplash(long ms) {
++        if (splash.getVisibility() != View.VISIBLE) return;
++        splashShowing = false;
++        handler.removeCallbacks(endSplash);
++        splash.animate().alpha(0f).setDuration(ms)
++                .withEndAction(() -> splash.setVisibility(View.GONE)).start();
++    }
++
++    private static boolean isVolumeKey(int code) {
++        return code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
++                || code == KeyEvent.KEYCODE_VOLUME_MUTE;
++    }
++
+     // ---- reorder ---------------------------------------------------------------------------------
+ 
+     /** Blue the glass turns while reorder mode is on. */
+@@ -769,6 +1095,20 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+      */
+     @Override
+     public boolean dispatchKeyEvent(KeyEvent event) {
++        if (splashShowing && !isVolumeKey(event.getKeyCode())) {
++            if (event.getAction() == KeyEvent.ACTION_DOWN) hideSplash(200);
++            return true;
++        }
++        if (sounds != null && event.getAction() == KeyEvent.ACTION_DOWN) {
++            int code = event.getKeyCode();
++            if (code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_RIGHT) {
++                navKeyAt = SystemClock.elapsedRealtime();
++                navKeyCode = code;
++            } else if ((code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
++                    || code == KeyEvent.KEYCODE_NUMPAD_ENTER) && event.getRepeatCount() == 0 && getCurrentFocus() != null) {
++                sounds.select();
++            }
++        }
+         if (handleSettingsKey(event)) return true;
+         if (!reordering) return super.dispatchKeyEvent(event);
+         if (dockEditing) return dispatchDockEdit(event);
+@@ -1045,6 +1385,24 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+     public void onTileFocused(int position, View card) {
+         lastFocused = position;
+         lastFocusedKey = adapter.keyAt(position);
++        if (dockRow && position < COLUMNS && lowerGridMode) {
++            // Returning Up restores the dock's parked position and removes the scrolled app-grid state.
++            lowerGridMode = false;
++            grid.stopScroll();
++            int top = dockGridPaddingTop >= 0 ? dockGridPaddingTop : grid.getPaddingTop();
++            int bottom = dockGridPaddingBottom >= 0 ? dockGridPaddingBottom : grid.getPaddingBottom();
++            grid.setClipToPadding(true);
++            grid.setPadding(grid.getPaddingLeft(), top, grid.getPaddingRight(), bottom);
++            grid.scrollToPosition(0);
++            grid.post(() -> {
++                RecyclerView.ViewHolder holder = grid.findViewHolderForAdapterPosition(position);
++                if (holder != null) {
++                    View focused = holder.itemView.findViewById(R.id.card);
++                    if (focused.isFocused()) onTileFocused(position, focused);
++                }
++            });
++            return;
++        }
+         // Focus restored before the first layout (cold start): the tile has no size yet, and the glass
+         // would be sized to 2*pad. Run again once the tile is laid out.
+         if (card.getWidth() == 0) {
+@@ -1115,6 +1473,31 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+             // A plain grid (dock_row false) has no dock to carry the glow, so it follows every tile there.
+             if (dockRow) hideHero();
+             else showGlowOnly(position);
++            if (dockRow && !lowerGridMode) {
++                // The dock's large top padding is only for the home view. On the first Down, move the app grid
++                // into the freed screen area so several app rows are visible and the dock scrolls away entirely.
++                lowerGridMode = true;
++                int compactTop = Math.round(16 * density);
++                int originalBottom = dockGridPaddingBottom >= 0 ? dockGridPaddingBottom : grid.getPaddingBottom();
++                int extraBottom = dockGridPaddingTop >= 0 ? dockGridPaddingTop : grid.getPaddingTop();
++                grid.setClipToPadding(false);
++                grid.setPadding(grid.getPaddingLeft(), compactTop, grid.getPaddingRight(), originalBottom + extraBottom);
++                GridLayoutManager layout = (GridLayoutManager) grid.getLayoutManager();
++                grid.postOnAnimation(() -> {
++                    if (!lowerGridMode || !item.isAttachedToWindow() || lastFocused < COLUMNS) return;
++                    // Re-anchor the selected first grid row after the padding/layout change. The
++                    // old relative scroll could run before RecyclerView applied the new viewport,
++                    // leaving that row clipped until the next remote key requested another layout.
++                    layout.scrollToPositionWithOffset(position, 0);
++                    grid.postOnAnimation(() -> {
++                        if (!lowerGridMode || lastFocused < COLUMNS) return;
++                        RecyclerView.ViewHolder holder = grid.findViewHolderForAdapterPosition(position);
++                        View focused = holder == null ? null : holder.itemView.findViewById(R.id.card);
++                        if (focused != null && focused.isFocused()) onTileFocused(position, focused);
++                    });
++                });
++                return;
++            }
+             // Scroll just enough so the whole glass (not only the tile) is visible.
+             revealRect.set(0, -(int) pad * 2, item.getWidth(), item.getHeight() + (int) pad);
+             grid.requestChildRectangleOnScreen(item, revealRect, reducedMotion);
+@@ -1651,9 +2034,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+             target = Math.min(position + COLUMNS, count - 1);
+         }
+         focusTile(target);
+-        // The default focus search clicks for Left/Right; Up/Down are handled here, so click for them too.
+-        grid.playSoundEffect(keyCode == KeyEvent.KEYCODE_DPAD_UP
+-                ? SoundEffectConstants.NAVIGATION_UP : SoundEffectConstants.NAVIGATION_DOWN);
+         return true;
+     }
+ 
+@@ -1908,6 +2288,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         } else {
+             btnWifi.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
+         }
++        if (statusHeaderIcons) {
++            btnWifi.setContentDescription(text.isEmpty() ? getString(R.string.wifi) : text);
++            btnWifi.setText("");
++        }
+     }
+ 
+     // ---- festive skin ------------------------------------------------------------------------------
+@@ -1968,6 +2352,20 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         open(i != null ? i : systemIntent(Settings.ACTION_WIFI_SETTINGS));
+     }
+ 
++    /** Open the TCL brightness control directly, without first stopping on the settings categories. */
++    private void openPictureSettings() {
++        Intent intent = new Intent("com.tcl.settings.SHOW_WINDOW")
++                .setComponent(new ComponentName("com.tcl.settings", "com.tcl.settings.ShowWindowService"))
++                .putExtra("Type", "Settings")
++                .putExtra("ITEM", "@brightness")
++                .putExtra("MOTION", "ENTER");
++        try {
++            startService(intent);
++        } catch (RuntimeException e) {
++            Toast.makeText(this, "Could not open TCL brightness controls", Toast.LENGTH_SHORT).show();
++        }
++    }
++
+ 
+     /**
+      * China-market MIUI TV firmware answers no standard Settings intents at all; open Xiaomi's own
+@@ -1996,7 +2394,65 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+                 }
+             }
+         }
+-        btnInputs.setVisibility(any ? View.VISIBLE : View.GONE);
++        btnInputs.setVisibility(any && headerPills && headerInputButton && !statusHeaderIcons ? View.VISIBLE : View.GONE);
++    }
++
++    private void setupHeaderIcon(TextView button, String description) {
++        button.setText("");
++        button.setContentDescription(description);
++        button.setBackgroundResource(R.drawable.header_icon_bg);
++        int size = (int) (42 * density + 0.5f);
++        ViewGroup.LayoutParams lp = button.getLayoutParams();
++        lp.width = size;
++        lp.height = size;
++        button.setLayoutParams(lp);
++        int pad = (int) (10 * density + 0.5f);
++        button.setPadding(pad, 0, pad, 0);
++        button.setCompoundDrawablePadding(0);
++    }
++
++    /** Fills the recent-apps frame row off the UI thread; the row stays hidden when there is no usage data. */
++    private void refreshRecentApps() {
++        if (recentRow == null) return;
++        Thread load = new Thread(() -> {
++            List<String> packages = RecentApps.load(this);
++            handler.post(() -> {
++                if (isFinishing() || recentRow == null) return;
++                if (packages.isEmpty()) {
++                    recentRow.setVisibility(View.GONE);
++                    return;
++                }
++                recentRow.setAdapter(new RecentAdapter(packages, getPackageManager(), this::openRecent));
++                recentRow.setVisibility(View.VISIBLE);
++            });
++        }, "dreamos-recent");
++        load.setDaemon(true);
++        load.start();
++    }
++
++    private void openRecent(String packageName) {
++        Intent i = getPackageManager().getLaunchIntentForPackage(packageName);
++        if (i != null) open(i);
++    }
++
++    private void refreshWeather() {
++        if (!showWeather || weatherLine == null
++                || SystemClock.elapsedRealtime() - lastWeatherFetchAt < 30 * 60 * 1000L) return;
++        lastWeatherFetchAt = SystemClock.elapsedRealtime();
++        Thread fetch = new Thread(() -> {
++            String summary;
++            try {
++                summary = WeatherNow.fetch(weatherCity);
++            } catch (Exception ignored) {
++                summary = getString(R.string.weather_unavailable);
++            }
++            String result = summary;
++            handler.post(() -> {
++                if (!isFinishing() && weatherLine != null) weatherLine.setText(result);
++            });
++        }, "dreamos-weather");
++        fetch.setDaemon(true);
++        fetch.start();
+     }
+ 
+     /** The Live TV app's launch intent: its leanback entry point, or the configured action if it has none. */
+@@ -2008,6 +2464,56 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         return getPackageManager().resolveActivity(byAction, 0) != null ? byAction : null;
+     }
+ 
++    /** Opens HDMI 1 only when the TV's input service reports an unambiguous HDMI 1 label. */
++    @Override
++    public void onInputShortcutSelected(String inputKey) {
++        if (!"hdmi1".equals(inputKey)) return;
++        TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
++        if (tim == null) {
++            showInputs();
++            return;
++        }
++        List<TvInputInfo> inputs = tim.getTvInputList();
++        Set<String> inputIds = new HashSet<>();
++        for (TvInputInfo info : inputs) inputIds.add(info.getId());
++        TvInputInfo hdmiOne = null;
++        for (TvInputInfo info : inputs) {
++            if (!info.isPassthroughInput() || info.getType() != TvInputInfo.TYPE_HDMI || info.isHidden(this)) continue;
++            if (info.getParentId() != null && inputIds.contains(info.getParentId())) continue;
++            CharSequence label = info.loadLabel(this);
++            CharSequence custom = info.loadCustomLabel(this);
++            if (isHdmiOneLabel(label) || isHdmiOneLabel(custom)) {
++                hdmiOne = info;
++                break;
++            }
++        }
++        if (hdmiOne == null) {
++            Toast.makeText(this, "HDMI 1 could not be identified; choose it from Inputs.", Toast.LENGTH_LONG).show();
++            showInputs();
++            return;
++        }
++        String targetId = hdmiOne.getId();
++        // Prefer a CEC child labelled PS5 so opening the shortcut also wakes/selects the console when supported.
++        for (TvInputInfo info : inputs) {
++            if (!hdmiOne.getId().equals(info.getParentId()) || !info.isPassthroughInput() || info.isHidden(this)) continue;
++            CharSequence label = info.loadLabel(this);
++            CharSequence custom = info.loadCustomLabel(this);
++            String deviceName = String.valueOf(custom != null && custom.length() > 0 ? custom : label)
++                    .toLowerCase(Locale.ROOT);
++            if (deviceName.contains("playstation") || deviceName.contains("ps5")) {
++                targetId = info.getId();
++                break;
++            }
++        }
++        openInput(targetId);
++    }
++
++    private boolean isHdmiOneLabel(CharSequence value) {
++        if (value == null) return false;
++        String normalized = value.toString().trim().toUpperCase(Locale.ROOT).replaceAll("\\s+", "");
++        return normalized.equals("HDMI1") || normalized.matches("HDMI1\\(.*\\)");
++    }
++
+     /** The TV's own source-selection panel, for TVs that have no TvInputManager (TCL Android TV 9): a
+      *  service, or an activity on sets whose panel is a dialog (BYINTEK U4's QuickSourceActivity). */
+     private void openSourcePanel() {
+@@ -2017,6 +2523,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         try {
+             if (getPackageManager().resolveActivity(i, 0) != null) {
+                 startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
++                applyLaunchTransition();
+                 return;
+             }
+             startService(i);
+@@ -2029,11 +2536,19 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+         try {
+             startActivity(i);
++            applyLaunchTransition();
+         } catch (ActivityNotFoundException e) {
+             Toast.makeText(this, R.string.not_available, Toast.LENGTH_SHORT).show();
+         }
+     }
+ 
++    /** Apply the same quiet launch motion to system panels and the HDMI source activity. */
++    private void applyLaunchTransition() {
++        if (animations && !reducedMotion) {
++            overridePendingTransition(R.anim.app_open_enter, R.anim.app_open_exit);
++        }
++    }
++
+     /** Switches to a passthrough input (HDMI, AV). The standard way is ACTION_VIEW on its channel URI,
+      *  which the Live TV app handles; where nothing takes that, the configured `input_action` is sent
+      *  with the same URI instead (XGIMI's HDMI player only answers com.xgimi.action.hdmiPlayer). */
+@@ -2043,6 +2558,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+         try {
+             startActivity(view);
++            applyLaunchTransition();
+             return;
+         } catch (ActivityNotFoundException e) {
+             if (inputAction.isEmpty()) {
+@@ -2219,6 +2735,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         panel.setScaleY(0.92f);
+         panel.setTranslationY(-8 * density);
+         popup.showAsDropDown(anchor, 0, (int) (10 * density), gravity);
++        if (sounds != null) {
++            // PopupWindow owns a separate view tree; play the same move sound when its menu focus changes.
++            panel.getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> {
++                if (was != null && now != null) sounds.move();
++            });
++        }
+         panel.animate().alpha(1f).scaleY(1f).translationY(0f).setDuration(220)
+                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+     }
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/Order.java b/launcher/app/src/main/java/com/gathin/tvhome/Order.java
+index 639d1373..892aa0a5 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/Order.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/Order.java
+@@ -11,8 +11,10 @@ import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
+ import java.util.Collections;
+ import java.util.HashMap;
++import java.util.HashSet;
+ import java.util.List;
+ import java.util.Map;
++import java.util.Set;
+ 
+ /**
+  * The owner's own tile order, set with the reorder button and kept in the launcher's private files (order.txt).
+@@ -80,6 +82,25 @@ final class Order {
+         return r;
+     }
+ 
++    /** Moves only configured dock apps to the configured order, keeping all other saved tiles in their order. */
++    static Order withConfiguredDockOrder(Order order, List<String> dockApps) {
++        if (order == null || !order.dock.equals(dockKey(dockApps))) return order;
++        List<String> keys = new ArrayList<>();
++        Set<String> dockKeys = new HashSet<>();
++        for (String pkg : dockApps) {
++            for (String key : order.keys) {
++                if (packageOf(key).equals(pkg) && dockKeys.add(key)) keys.add(key);
++            }
++        }
++        for (String key : order.keys) if (dockKeys.add(key)) keys.add(key);
++        return keys.equals(order.keys) ? order : new Order(order.dock, keys);
++    }
++
++    private static String packageOf(String key) {
++        int slash = key.indexOf('/');
++        return slash > 0 ? key.substring(0, slash) : "";
++    }
++
+     /** Sort step for two tiles: saved ones first in saved order, then 0 to fall through to the usual rule. */
+     static int compare(Map<String, Integer> ranks, String keyA, String keyB) {
+         Integer a = ranks.get(keyA), b = ranks.get(keyB);
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/RecentAdapter.java b/launcher/app/src/main/java/com/gathin/tvhome/RecentAdapter.java
+new file mode 100644
+index 00000000..85eb69ae
+--- /dev/null
++++ b/launcher/app/src/main/java/com/gathin/tvhome/RecentAdapter.java
+@@ -0,0 +1,72 @@
++package com.gathin.tvhome;
++
++import android.content.pm.PackageManager;
++import android.graphics.drawable.Drawable;
++import android.view.LayoutInflater;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.ImageView;
++import android.widget.TextView;
++
++import androidx.annotation.NonNull;
++import androidx.recyclerview.widget.RecyclerView;
++
++import java.util.List;
++
++/** One frame per recently used app: the app's banner (or icon) with its name underneath. */
++final class RecentAdapter extends RecyclerView.Adapter<RecentAdapter.Holder> {
++    interface Opener {
++        void open(String packageName);
++    }
++
++    private final List<String> packages;
++    private final PackageManager pm;
++    private final Opener opener;
++
++    RecentAdapter(List<String> packages, PackageManager pm, Opener opener) {
++        this.packages = packages;
++        this.pm = pm;
++        this.opener = opener;
++    }
++
++    static final class Holder extends RecyclerView.ViewHolder {
++        final ImageView image;
++        final TextView label;
++
++        Holder(View v) {
++            super(v);
++            image = v.findViewById(R.id.recentImage);
++            label = v.findViewById(R.id.recentLabel);
++        }
++    }
++
++    @NonNull
++    @Override
++    public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
++        return new Holder(LayoutInflater.from(parent.getContext()).inflate(R.layout.item_recent, parent, false));
++    }
++
++    @Override
++    public void onBindViewHolder(@NonNull Holder h, int position) {
++        String pkg = packages.get(position);
++        Drawable art = null;
++        String name = pkg;
++        try {
++            art = pm.getApplicationBanner(pkg);
++            if (art == null) art = pm.getApplicationIcon(pkg);
++            name = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
++        } catch (PackageManager.NameNotFoundException ignored) {
++            // Keep the package name and no artwork if the app disappeared since it was listed.
++        }
++        h.image.setImageDrawable(art);
++        h.label.setText(name);
++        h.itemView.setOnClickListener(v -> opener.open(pkg));
++        h.itemView.setOnFocusChangeListener((v, focused) ->
++                v.animate().scaleX(focused ? 1.06f : 1f).scaleY(focused ? 1.06f : 1f).setDuration(150).start());
++    }
++
++    @Override
++    public int getItemCount() {
++        return packages.size();
++    }
++}
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/RecentApps.java b/launcher/app/src/main/java/com/gathin/tvhome/RecentApps.java
+new file mode 100644
+index 00000000..d45a09ec
+--- /dev/null
++++ b/launcher/app/src/main/java/com/gathin/tvhome/RecentApps.java
+@@ -0,0 +1,44 @@
++package com.gathin.tvhome;
++
++import android.app.usage.UsageStats;
++import android.app.usage.UsageStatsManager;
++import android.content.Context;
++import android.content.pm.PackageManager;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++/** Recently used apps for the home screen's frame row. Needs usage access (PACKAGE_USAGE_STATS). */
++final class RecentApps {
++    static final int COUNT = 8;
++    private static final long WEEK_MS = 7L * 24 * 60 * 60 * 1000;
++
++    private RecentApps() {}
++
++    /** Launchable apps used in the last week, most recent first. Empty when usage access is not granted. */
++    static List<String> load(Context ctx) {
++        List<String> result = new ArrayList<>();
++        UsageStatsManager usm = (UsageStatsManager) ctx.getSystemService(Context.USAGE_STATS_SERVICE);
++        if (usm == null) return result;
++        long now = System.currentTimeMillis();
++        List<UsageStats> stats;
++        try {
++            stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - WEEK_MS, now);
++        } catch (SecurityException e) {
++            return result;
++        }
++        if (stats == null) return result;
++        Collections.sort(stats, (a, b) -> Long.compare(b.getLastTimeUsed(), a.getLastTimeUsed()));
++        PackageManager pm = ctx.getPackageManager();
++        String self = ctx.getPackageName();
++        for (UsageStats s : stats) {
++            String pkg = s.getPackageName();
++            if (s.getLastTimeUsed() <= 0 || pkg == null || pkg.equals(self) || result.contains(pkg)) continue;
++            if (pm.getLaunchIntentForPackage(pkg) == null) continue;
++            result.add(pkg);
++            if (result.size() == COUNT) break;
++        }
++        return result;
++    }
++}
+diff --git a/launcher/app/src/main/res/anim/app_open_enter.xml b/launcher/app/src/main/res/anim/app_open_enter.xml
+index d8511838..e207a7ce 100644
+--- a/launcher/app/src/main/res/anim/app_open_enter.xml
++++ b/launcher/app/src/main/res/anim/app_open_enter.xml
+@@ -1,9 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <set xmlns:android="http://schemas.android.com/apk/res/android"
+     android:interpolator="@android:interpolator/decelerate_cubic"
+-    android:duration="200">
+-    <alpha android:fromAlpha="0.65" android:toAlpha="1.0" />
+-    <scale android:fromXScale="0.97" android:toXScale="1.0"
+-        android:fromYScale="0.97" android:toYScale="1.0"
++    android:duration="180">
++    <alpha android:fromAlpha="0.72" android:toAlpha="1.0" />
++    <scale android:fromXScale="0.985" android:toXScale="1.0"
++        android:fromYScale="0.985" android:toYScale="1.0"
+         android:pivotX="50%" android:pivotY="50%" />
+ </set>
+diff --git a/launcher/app/src/main/res/anim/app_open_exit.xml b/launcher/app/src/main/res/anim/app_open_exit.xml
+index 94568b41..f6384c24 100644
+--- a/launcher/app/src/main/res/anim/app_open_exit.xml
++++ b/launcher/app/src/main/res/anim/app_open_exit.xml
+@@ -1,9 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <set xmlns:android="http://schemas.android.com/apk/res/android"
+     android:interpolator="@android:interpolator/decelerate_cubic"
+-    android:duration="200">
+-    <alpha android:fromAlpha="1.0" android:toAlpha="0.25" />
+-    <scale android:fromXScale="1.0" android:toXScale="1.025"
+-        android:fromYScale="1.0" android:toYScale="1.025"
++    android:duration="180">
++    <alpha android:fromAlpha="1.0" android:toAlpha="0.0" />
++    <scale android:fromXScale="1.0" android:toXScale="1.01"
++        android:fromYScale="1.0" android:toYScale="1.01"
+         android:pivotX="50%" android:pivotY="50%" />
+ </set>
+diff --git a/launcher/app/src/main/res/drawable/banner_tv.xml b/launcher/app/src/main/res/drawable/banner_tv.xml
+index 6bb2ef1e..9322b85d 100644
+--- a/launcher/app/src/main/res/drawable/banner_tv.xml
++++ b/launcher/app/src/main/res/drawable/banner_tv.xml
+@@ -1,9 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<!-- Banner for a Live TV app tile (config.xml, app_banners): a magenta field with the Live TV glyph. -->
++<!-- Banner for a Live TV app tile (config.xml, app_banners): a solid magenta field with the Live TV glyph. -->
+ <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+     <item android:width="320dp" android:height="180dp">
+         <shape android:shape="rectangle">
+-            <gradient android:angle="315" android:startColor="#FFE20074" android:endColor="#FF8C0049" />
++            <solid android:color="#FFB0005A" />
+         </shape>
+     </item>
+     <item android:width="76dp" android:height="76dp" android:gravity="center"
+diff --git a/launcher/app/src/main/res/drawable/tile_bg.xml b/launcher/app/src/main/res/drawable/tile_bg.xml
+index bc4bacd3..199caf07 100644
+--- a/launcher/app/src/main/res/drawable/tile_bg.xml
++++ b/launcher/app/src/main/res/drawable/tile_bg.xml
+@@ -1,5 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+-    <solid android:color="#FF1C1C1E" />
+-    <corners android:radius="16dp" />
++    <solid android:color="#FF050608" />
++    <corners android:radius="14dp" />
++    <stroke android:width="0.75dp" android:color="#26FFFFFF" />
+ </shape>
+diff --git a/launcher/app/src/main/res/layout-iw/activity_main.xml b/launcher/app/src/main/res/layout-iw/activity_main.xml
+deleted file mode 100644
+index e546dcec..00000000
+--- a/launcher/app/src/main/res/layout-iw/activity_main.xml
++++ /dev/null
+@@ -1,374 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<!-- Hebrew-only header positioning. Other languages use layout/activity_main.xml. -->
+-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+-    android:id="@+id/root"
+-    android:layout_width="match_parent"
+-    android:layout_height="match_parent"
+-    android:background="#FF000000">
+-
+-    <!-- Time-of-day backdrop, drawn once a minute (config.xml sky_intensity; 0 keeps it hidden).
+-         Keep in step with layout/activity_main.xml: every view there must exist here too. -->
+-    <com.gathin.tvhome.SkyView
+-        android:id="@+id/sky"
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"
+-        android:importantForAccessibility="no" />
+-
+-    <!-- Cinematic top shelf (cinematic_home): the focused dock app's artwork, a few pixels across and
+-         stretched over the screen, which softens it like a blur without the cost of one. Hidden otherwise. -->
+-    <ImageView
+-        android:id="@+id/heroArt"
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"
+-        android:scaleType="fitXY"
+-        android:alpha="0"
+-        android:visibility="gone"
+-        android:importantForAccessibility="no" />
+-
+-    <!-- Ambient glow in the colour of the focused dock app. -->
+-    <View
+-        android:id="@+id/ambient"
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"
+-        android:alpha="0" />
+-
+-    <!-- Race-weekend panel (a theme's race_calendar, see RaceWeekend), mirrored: under the clock on the right. -->
+-    <LinearLayout
+-        android:id="@+id/racePanel"
+-        android:layout_width="wrap_content"
+-        android:layout_height="wrap_content"
+-        android:layout_gravity="top|right"
+-        android:layout_marginEnd="60dp"
+-        android:layout_marginTop="158dp"
+-        android:gravity="right"
+-        android:orientation="vertical"
+-        android:focusable="false"
+-        android:importantForAccessibility="no"
+-        android:visibility="gone">
+-
+-        <LinearLayout
+-            android:layout_width="wrap_content"
+-            android:layout_height="wrap_content"
+-            android:orientation="horizontal"
+-            android:gravity="center_vertical">
+-
+-            <TextView
+-                android:id="@+id/raceKicker"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:singleLine="true"
+-                android:textColor="#B3FFFFFF"
+-                android:textSize="12sp"
+-                android:fontFamily="@font/outfit_medium"
+-                android:letterSpacing="0.22"
+-                android:textAllCaps="true" />
+-
+-            <View
+-                android:layout_width="3dp"
+-                android:layout_height="13dp"
+-                android:layout_marginStart="10dp"
+-                android:background="@drawable/race_bar" />
+-        </LinearLayout>
+-
+-        <TextView
+-            android:id="@+id/raceHeadline"
+-            android:layout_width="wrap_content"
+-            android:layout_height="wrap_content"
+-            android:layout_marginTop="8dp"
+-            android:singleLine="true"
+-            android:textColor="#FFFFFFFF"
+-            android:textSize="34sp"
+-            android:fontFamily="@font/outfit_light"
+-            android:letterSpacing="-0.01"
+-            android:includeFontPadding="false" />
+-
+-        <TextView
+-            android:id="@+id/raceSessions"
+-            android:layout_width="wrap_content"
+-            android:layout_height="wrap_content"
+-            android:layout_marginTop="12dp"
+-            android:singleLine="true"
+-            android:textColor="#99FFFFFF"
+-            android:textSize="12sp"
+-            android:fontFamily="@font/outfit_medium"
+-            android:letterSpacing="0.12" />
+-    </LinearLayout>
+-
+-    <!-- Cinematic top shelf: darkens the edge behind the shelf and the lower half, so the text and the
+-         dock stay readable over the artwork. -->
+-    <View
+-        android:id="@+id/heroScrim"
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"
+-        android:visibility="gone"
+-        android:importantForAccessibility="no" />
+-
+-    <!-- Top shelf: the focused dock app's name, positioned above the dock in code. -->
+-    <LinearLayout
+-        android:id="@+id/hero"
+-        android:layout_width="wrap_content"
+-        android:layout_height="wrap_content"
+-        android:layout_marginEnd="68dp"
+-        android:layout_gravity="right"
+-        android:gravity="right"
+-        android:orientation="vertical"
+-        android:alpha="0">
+-
+-        <TextView
+-            android:id="@+id/heroName"
+-            android:layout_width="wrap_content"
+-            android:layout_height="wrap_content"
+-            android:layout_gravity="right"
+-            android:gravity="right"
+-            android:textColor="#FFFFFFFF"
+-            android:textSize="48sp"
+-            android:fontFamily="@font/outfit_light"
+-            android:letterSpacing="-0.02"
+-            android:includeFontPadding="false"
+-            android:singleLine="true" />
+-
+-        <!-- Cinematic shelf only: when the app was last opened, and the dock position dots. -->
+-        <TextView
+-            android:id="@+id/heroMeta"
+-            android:layout_width="wrap_content"
+-            android:layout_height="wrap_content"
+-            android:layout_gravity="right"
+-            android:layout_marginEnd="4dp"
+-            android:layout_marginTop="12dp"
+-            android:singleLine="true"
+-            android:textColor="#B3FFFFFF"
+-            android:textSize="15sp"
+-            android:fontFamily="@font/outfit_light"
+-            android:visibility="gone" />
+-
+-        <LinearLayout
+-            android:id="@+id/heroDots"
+-            android:layout_width="wrap_content"
+-            android:layout_height="6dp"
+-            android:layout_gravity="right"
+-            android:layout_marginEnd="4dp"
+-            android:layout_marginTop="16dp"
+-            android:orientation="horizontal"
+-            android:visibility="gone" />
+-    </LinearLayout>
+-
+-    <LinearLayout
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"
+-        android:orientation="vertical"
+-        android:paddingStart="56dp"
+-        android:paddingEnd="56dp"
+-        android:paddingTop="26dp"
+-        android:clipChildren="false"
+-        android:clipToPadding="false">
+-
+-        <!-- No clipping down to the pills: with advanced effects a focused pill scales up past its row. -->
+-        <RelativeLayout
+-            android:layout_width="match_parent"
+-            android:layout_height="wrap_content"
+-            android:clipChildren="false"
+-            android:clipToPadding="false">
+-
+-            <LinearLayout
+-                android:id="@+id/leftBlock"
+-                android:layout_width="match_parent"
+-                android:layout_height="wrap_content"
+-                android:layout_alignParentEnd="true"
+-                android:layout_toEndOf="@+id/topButtons"
+-                android:layout_marginStart="16dp"
+-                android:orientation="horizontal"
+-                android:gravity="right|bottom">
+-
+-                <LinearLayout
+-                    android:layout_width="wrap_content"
+-                    android:layout_height="wrap_content"
+-                    android:layout_gravity="bottom"
+-                    android:layout_marginBottom="9dp"
+-                    android:orientation="vertical">
+-
+-                    <!-- Shamsi date ("27 Mehr 1405"), shown when shamsi_date is on. -->
+-                    <TextView
+-                        android:id="@+id/shamsiDate"
+-                        android:gravity="right"
+-                        android:layout_width="match_parent"
+-                        android:layout_height="wrap_content"
+-                        android:singleLine="true"
+-                        android:ellipsize="end"
+-                        android:textColor="#E6FFFFFF"
+-                        android:textSize="17sp"
+-                        android:fontFamily="@font/outfit_regular"
+-                        android:letterSpacing="0.02"
+-                        android:includeFontPadding="false"
+-                        android:visibility="gone" />
+-
+-                    <TextClock
+-                        android:id="@+id/date"
+-                        android:gravity="right"
+-                        android:layout_width="wrap_content"
+-                        android:layout_height="wrap_content"
+-                        android:singleLine="true"
+-                        android:ellipsize="end"
+-                        android:format12Hour="@string/date_format"
+-                        android:format24Hour="@string/date_format"
+-                        android:textColor="#A6FFFFFF"
+-                        android:textSize="14sp"
+-                        android:fontFamily="@font/outfit_regular"
+-                        android:letterSpacing="0.14"
+-                        android:textAllCaps="true" />
+-                </LinearLayout>
+-
+-                <View
+-                    android:layout_width="1dp"
+-                    android:layout_height="26dp"
+-                    android:layout_gravity="bottom"
+-                    android:layout_marginStart="16dp"
+-                    android:layout_marginEnd="16dp"
+-                    android:layout_marginBottom="8dp"
+-                    android:background="#33FFFFFF" />
+-
+-                <LinearLayout
+-                    android:layout_width="wrap_content"
+-                    android:layout_height="wrap_content"
+-                    android:orientation="vertical">
+-                    <TextView
+-                        android:id="@+id/greeting"
+-                        android:gravity="center_horizontal"
+-                        android:layout_width="match_parent"
+-                        android:layout_height="wrap_content"
+-                        android:singleLine="true"
+-                        android:ellipsize="end"
+-                        android:textColor="#8CFFFFFF"
+-                        android:textSize="12sp"
+-                        android:fontFamily="@font/outfit_medium"
+-                        android:letterSpacing="0.22"
+-                        android:textAllCaps="true" />
+-
+-                    <LinearLayout
+-                        android:layout_width="wrap_content"
+-                        android:layout_height="wrap_content"
+-                        android:orientation="horizontal"
+-                        android:baselineAligned="true">
+-                        <TextClock
+-                            android:id="@+id/clock"
+-                            android:layout_width="wrap_content"
+-                            android:layout_height="wrap_content"
+-                            android:format12Hour="h:mm"
+-                            android:format24Hour="HH:mm"
+-                            android:textColor="#FFFFFFFF"
+-                            android:textSize="52sp"
+-                            android:fontFamily="@font/outfit_light"
+-                            android:letterSpacing="-0.04"
+-                            android:includeFontPadding="false" />
+-
+-                        <TextClock
+-                            android:id="@+id/ampm"
+-                            android:layout_width="wrap_content"
+-                            android:layout_height="wrap_content"
+-                            android:layout_marginStart="6dp"
+-                            android:layout_gravity="bottom"
+-                            android:layout_marginBottom="8dp"
+-                            android:format12Hour="a"
+-                            android:format24Hour=""
+-                            android:textColor="#B3FFFFFF"
+-                            android:textSize="15sp"
+-                            android:fontFamily="@font/outfit_medium"
+-                            android:letterSpacing="0.08"
+-                            android:textAllCaps="true" />
+-                    </LinearLayout>
+-
+-                </LinearLayout>
+-            </LinearLayout>
+-
+-            <!-- Shown only when show_stats is on. Outside leftBlock, so the top buttons stay level with the clock
+-                 row; gone, it takes no space. -->
+-            <TextView
+-                android:id="@+id/stats"
+-                android:layout_width="0dp"
+-                android:layout_below="@id/leftBlock"
+-                android:layout_alignStart="@id/leftBlock"
+-                android:layout_alignEnd="@id/leftBlock"
+-                android:gravity="right"
+-                android:layout_height="wrap_content"
+-                android:layout_marginTop="2dp"
+-                android:singleLine="true"
+-                android:ellipsize="end"
+-                android:textColor="#D9FFFFFF"
+-                android:textSize="14sp"
+-                android:fontFamily="@font/outfit_medium"
+-                android:letterSpacing="0.04"
+-                android:focusable="false"
+-                android:visibility="gone" />
+-
+-            <LinearLayout
+-                android:id="@+id/topButtons"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:layout_alignParentStart="true"
+-                android:layout_alignBottom="@id/leftBlock"
+-                android:layout_marginBottom="6dp"
+-                android:clipChildren="false"
+-                android:clipToPadding="false"
+-                android:orientation="horizontal">
+-
+-                <TextView
+-                    android:id="@+id/btnSettings"
+-                    style="@style/TopButton"
+-                    android:text="@string/settings"
+-                    android:drawableStart="@drawable/ic_settings"
+-                    android:nextFocusDown="@+id/grid" />
+-
+-                <TextView
+-                    android:id="@+id/btnReorder"
+-                    style="@style/TopButtonIcon"
+-                    android:contentDescription="@string/reorder"
+-                    android:drawableStart="@drawable/ic_swap_vert"
+-                    android:nextFocusDown="@+id/grid" />
+-
+-                <TextView
+-                    android:id="@+id/btnWifi"
+-                    style="@style/TopButton"
+-                    android:maxWidth="180dp"
+-                    android:singleLine="true"
+-                    android:ellipsize="end"
+-                    android:text="@string/wifi"
+-                    android:drawableStart="@drawable/ic_wifi"
+-                    android:nextFocusDown="@+id/grid" />
+-
+-                <TextView
+-                    android:id="@+id/btnInputs"
+-                    style="@style/TopButton"
+-                    android:text="@string/inputs"
+-                    android:drawableStart="@drawable/ic_input"
+-                    android:nextFocusDown="@+id/grid" />
+-            </LinearLayout>
+-        </RelativeLayout>
+-
+-        <!-- The wrapper clips at the grid's edge; the grid itself must not clip so scaled tiles can overflow their cells. -->
+-        <FrameLayout
+-            android:layout_width="match_parent"
+-            android:layout_height="0dp"
+-            android:layout_weight="1"
+-            android:layout_marginTop="10dp">
+-
+-            <androidx.recyclerview.widget.RecyclerView
+-                android:id="@+id/grid"
+-                android:layout_width="match_parent"
+-                android:layout_height="match_parent"
+-                android:paddingTop="10dp"
+-                android:paddingBottom="40dp"
+-                android:clipToPadding="false"
+-                android:clipChildren="false"
+-                android:overScrollMode="never"
+-                android:scrollbars="none"
+-                android:descendantFocusability="afterDescendants" />
+-        </FrameLayout>
+-    </LinearLayout>
+-
+-    <!-- The single floating glass highlight that springs between tiles. -->
+-    <com.gathin.tvhome.GlassView
+-        android:id="@+id/glass"
+-        android:layout_width="10dp"
+-        android:layout_height="10dp"
+-        android:alpha="0"
+-        android:importantForAccessibility="no" />
+-</FrameLayout>
+diff --git a/launcher/app/src/main/res/layout-iw/dream_clock.xml b/launcher/app/src/main/res/layout-iw/dream_clock.xml
+index 1c89415f..865a0ab6 100644
+--- a/launcher/app/src/main/res/layout-iw/dream_clock.xml
++++ b/launcher/app/src/main/res/layout-iw/dream_clock.xml
+@@ -34,7 +34,7 @@
+                 android:format24Hour=""
+                 android:textColor="#99FFFFFF"
+                 android:textSize="22sp"
+-                android:fontFamily="@font/outfit_medium"
++                android:fontFamily="@font/inter_tight_medium"
+                 android:letterSpacing="0.08"
+                 android:textAllCaps="true" />
+ 
+@@ -46,7 +46,7 @@
+                 android:format24Hour="HH:mm"
+                 android:textColor="#E6FFFFFF"
+                 android:textSize="120sp"
+-                android:fontFamily="@font/outfit_extralight"
++                android:fontFamily="@font/inter_tight_extralight"
+                 android:letterSpacing="-0.04"
+                 android:includeFontPadding="false" />
+         </LinearLayout>
+@@ -62,7 +62,7 @@
+             android:format24Hour="@string/date_format"
+             android:textColor="#8CFFFFFF"
+             android:textSize="18sp"
+-            android:fontFamily="@font/outfit_regular"
++            android:fontFamily="@font/inter_tight_regular"
+             android:letterSpacing="0.14"
+             android:textAllCaps="true" />
+     </LinearLayout>
+diff --git a/launcher/app/src/main/res/layout-iw/item_input.xml b/launcher/app/src/main/res/layout-iw/item_input.xml
+index aeb649df..3de23c7a 100644
+--- a/launcher/app/src/main/res/layout-iw/item_input.xml
++++ b/launcher/app/src/main/res/layout-iw/item_input.xml
+@@ -20,7 +20,7 @@
+         android:duplicateParentState="true"
+         android:textSize="11sp"
+         android:textDirection="locale"
+-        android:fontFamily="@font/outfit"
++        android:fontFamily="@font/inter_tight"
+         android:letterSpacing="0.04" />
+ 
+     <View
+@@ -40,7 +40,7 @@
+         android:textColor="@drawable/pill_text"
+         android:duplicateParentState="true"
+         android:textSize="15sp"
+-        android:fontFamily="@font/outfit_medium"
++        android:fontFamily="@font/inter_tight_medium"
+         android:gravity="right"
+         android:textDirection="locale"
+         android:singleLine="true" />
+diff --git a/launcher/app/src/main/res/layout/activity_main.xml b/launcher/app/src/main/res/layout/activity_main.xml
+index b8895f0f..e204675a 100644
+--- a/launcher/app/src/main/res/layout/activity_main.xml
++++ b/launcher/app/src/main/res/layout/activity_main.xml
+@@ -5,6 +5,17 @@
+     android:layout_height="match_parent"
+     android:background="#FF000000">
+ 
++    <!-- builtin_wallpaper's blurred twin (home_wallpaper_blur.jpg), faded in over it while the grid is scrolled
++         below the dock. Set from code, so nothing is decoded when the built-in wallpaper is off. -->
++    <ImageView
++        android:id="@+id/wallpaperBlur"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        android:scaleType="centerCrop"
++        android:alpha="0"
++        android:visibility="gone"
++        android:importantForAccessibility="no" />
++
+     <!-- Time-of-day backdrop, drawn once a minute (config.xml sky_intensity; 0 keeps it hidden). -->
+     <com.gathin.tvhome.SkyView
+         android:id="@+id/sky"
+@@ -65,7 +76,7 @@
+                 android:singleLine="true"
+                 android:textColor="#B3FFFFFF"
+                 android:textSize="12sp"
+-                android:fontFamily="@font/outfit_medium"
++                android:fontFamily="@font/inter_tight_medium"
+                 android:letterSpacing="0.22"
+                 android:textAllCaps="true" />
+         </LinearLayout>
+@@ -78,7 +89,7 @@
+             android:singleLine="true"
+             android:textColor="#FFFFFFFF"
+             android:textSize="34sp"
+-            android:fontFamily="@font/outfit_light"
++            android:fontFamily="@font/inter_tight_light"
+             android:letterSpacing="-0.01"
+             android:includeFontPadding="false" />
+ 
+@@ -90,7 +101,7 @@
+             android:singleLine="true"
+             android:textColor="#99FFFFFF"
+             android:textSize="12sp"
+-            android:fontFamily="@font/outfit_medium"
++            android:fontFamily="@font/inter_tight_medium"
+             android:letterSpacing="0.12" />
+     </LinearLayout>
+ 
+@@ -118,7 +129,7 @@
+             android:layout_height="wrap_content"
+             android:textColor="#FFFFFFFF"
+             android:textSize="48sp"
+-            android:fontFamily="@font/outfit_light"
++            android:fontFamily="@font/inter_tight_light"
+             android:letterSpacing="-0.02"
+             android:includeFontPadding="false"
+             android:singleLine="true" />
+@@ -133,7 +144,7 @@
+             android:singleLine="true"
+             android:textColor="#B3FFFFFF"
+             android:textSize="15sp"
+-            android:fontFamily="@font/outfit_light"
++            android:fontFamily="@font/inter_tight_light"
+             android:visibility="gone" />
+ 
+         <LinearLayout
+@@ -150,9 +161,9 @@
+         android:layout_width="match_parent"
+         android:layout_height="match_parent"
+         android:orientation="vertical"
+-        android:paddingStart="56dp"
+-        android:paddingEnd="56dp"
+-        android:paddingTop="26dp"
++        android:paddingStart="75dp"
++        android:paddingEnd="74dp"
++        android:paddingTop="18dp"
+         android:clipChildren="false"
+         android:clipToPadding="false">
+ 
+@@ -168,6 +179,7 @@
+                 android:layout_width="match_parent"
+                 android:layout_height="wrap_content"
+                 android:layout_alignParentStart="true"
++                android:layout_alignParentTop="true"
+                 android:layout_toStartOf="@+id/topButtons"
+                 android:layout_marginEnd="16dp"
+                 android:orientation="vertical">
+@@ -175,6 +187,20 @@
+                 <!-- The header texts use gravity left, not start: the launcher lays out left to right
+                      (no supportsRtl), and with start a right-to-left script such as Arabic would move to the
+                      right edge of these full-width lines instead of staying under the clock. -->
++                <!-- brand_name, a wordmark above the greeting; hidden while it is empty. -->
++                <TextView
++                    android:id="@+id/brand"
++                    android:gravity="left"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:singleLine="true"
++                    android:layout_marginTop="3.5dp"
++                    android:textColor="#FFFFFFFF"
++                    android:textSize="24sp"
++                    android:fontFamily="@font/inter_tight_medium"
++                    android:includeFontPadding="false"
++                    android:visibility="gone" />
++
+                 <TextView
+                     android:id="@+id/greeting"
+                     android:gravity="left"
+@@ -185,26 +211,23 @@
+                     android:layout_marginStart="4dp"
+                     android:textColor="#8CFFFFFF"
+                     android:textSize="12sp"
+-                    android:fontFamily="@font/outfit_medium"
++                    android:fontFamily="@font/inter_tight_medium"
+                     android:letterSpacing="0.22"
+-                    android:textAllCaps="true" />
++                    android:textAllCaps="true"
++                    android:visibility="gone" />
+ 
+                 <LinearLayout
+                     android:layout_width="match_parent"
+                     android:layout_height="wrap_content"
+-                    android:orientation="horizontal"
+-                    android:baselineAligned="true">
++                    android:orientation="vertical">
+ 
+-                    <TextClock
++                    <TextView
+                         android:id="@+id/clock"
+                         android:layout_width="wrap_content"
+                         android:layout_height="wrap_content"
+-                        android:format12Hour="h:mm"
+-                        android:format24Hour="HH:mm"
+                         android:textColor="#FFFFFFFF"
+-                        android:textSize="52sp"
+-                        android:fontFamily="@font/outfit_light"
+-                        android:letterSpacing="-0.04"
++                        android:textSize="28sp"
++                        android:fontFamily="@font/inter_tight_medium"
+                         android:includeFontPadding="false" />
+ 
+                     <TextClock
+@@ -218,9 +241,10 @@
+                         android:format24Hour=""
+                         android:textColor="#B3FFFFFF"
+                         android:textSize="15sp"
+-                        android:fontFamily="@font/outfit_medium"
++                        android:fontFamily="@font/inter_tight_medium"
+                         android:letterSpacing="0.08"
+-                        android:textAllCaps="true" />
++                        android:textAllCaps="true"
++                        android:visibility="gone" />
+ 
+                     <View
+                         android:layout_width="1dp"
+@@ -229,15 +253,16 @@
+                         android:layout_marginStart="16dp"
+                         android:layout_marginEnd="16dp"
+                         android:layout_marginBottom="8dp"
+-                        android:background="#33FFFFFF" />
++                        android:background="#33FFFFFF"
++                        android:visibility="gone" />
+ 
+                     <LinearLayout
+-                        android:layout_width="0dp"
+-                        android:layout_weight="1"
++                        android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+-                        android:layout_gravity="bottom"
+-                        android:layout_marginBottom="9dp"
+-                        android:orientation="vertical">
++                        android:layout_gravity="left"
++                        android:layout_marginTop="2dp"
++                        android:orientation="vertical"
++                        android:visibility="visible">
+ 
+                         <!-- Shamsi date ("27 Mehr 1405"), shown when shamsi_date is on. -->
+                         <TextView
+@@ -249,12 +274,12 @@
+                             android:ellipsize="end"
+                             android:textColor="#E6FFFFFF"
+                             android:textSize="17sp"
+-                            android:fontFamily="@font/outfit_regular"
++                            android:fontFamily="@font/inter_tight_regular"
+                             android:letterSpacing="0.02"
+                             android:includeFontPadding="false"
+                             android:visibility="gone" />
+ 
+-                        <TextClock
++                        <TextView
+                             android:id="@+id/date"
+                             android:gravity="left"
+                             android:layout_width="match_parent"
+@@ -263,16 +288,27 @@
+                             android:maxLines="2"
+                             android:lineSpacingExtra="6dp"
+                             android:ellipsize="end"
+-                            android:format12Hour="@string/date_format_home"
+-                            android:format24Hour="@string/date_format_home"
+                             android:textColor="#A6FFFFFF"
+                             android:textSize="14sp"
+-                            android:fontFamily="@font/outfit_regular"
+-                            android:letterSpacing="0.14"
+-                            android:textAllCaps="true" />
++                            android:fontFamily="@font/inter_tight_regular"
++                            android:letterSpacing="0.02"
++                            android:textAllCaps="false" />
+                     </LinearLayout>
+                 </LinearLayout>
+ 
++                <TextView
++                    android:id="@+id/weatherLine"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:layout_marginStart="4dp"
++                    android:layout_marginTop="2dp"
++                    android:singleLine="true"
++                    android:textColor="#A6FFFFFF"
++                    android:textSize="14sp"
++                    android:fontFamily="@font/inter_tight_regular"
++                    android:letterSpacing="0.02"
++                    android:visibility="gone" />
++
+             </LinearLayout>
+ 
+             <!-- Shown only when show_stats is on. Outside leftBlock, so the top buttons stay level with the clock
+@@ -290,7 +326,7 @@
+                 android:ellipsize="end"
+                 android:textColor="#D9FFFFFF"
+                 android:textSize="14sp"
+-                android:fontFamily="@font/outfit_medium"
++                android:fontFamily="@font/inter_tight_medium"
+                 android:letterSpacing="0.04"
+                 android:focusable="false"
+                 android:visibility="gone" />
+@@ -300,8 +336,7 @@
+                 android:layout_width="wrap_content"
+                 android:layout_height="wrap_content"
+                 android:layout_alignParentEnd="true"
+-                android:layout_alignBottom="@id/leftBlock"
+-                android:layout_marginBottom="6dp"
++                android:layout_alignParentTop="true"
+                 android:clipChildren="false"
+                 android:clipToPadding="false"
+                 android:orientation="horizontal">
+@@ -324,21 +359,42 @@
+                     android:nextFocusDown="@+id/grid" />
+ 
+                 <TextView
+-                    android:id="@+id/btnReorder"
++                    android:id="@+id/btnApps"
+                     style="@style/TopButtonIcon"
+-                    android:contentDescription="@string/reorder"
+-                    android:drawableStart="@drawable/ic_swap_vert"
++                    android:contentDescription="@string/picture_settings"
++                    android:drawableStart="@drawable/ic_brightness"
+                     android:nextFocusDown="@+id/grid" />
+ 
+                 <TextView
+                     android:id="@+id/btnSettings"
+-                    style="@style/TopButton"
+-                    android:text="@string/settings"
+-                    android:drawableStart="@drawable/ic_settings"
++                    style="@style/GlassButton"
++                    android:contentDescription="@string/settings"
++                    android:drawableStart="@drawable/ic_settings_lucide"
++                    android:nextFocusDown="@+id/grid" />
++
++                <TextView
++                    android:id="@+id/btnReorder"
++                    style="@style/TopButtonIcon"
++                    android:contentDescription="@string/reorder"
++                    android:drawableStart="@drawable/ic_tune"
+                     android:nextFocusDown="@+id/grid" />
+             </LinearLayout>
+         </RelativeLayout>
+ 
++        <!-- Recently used apps as frames. Hidden until usage data is available. -->
++        <androidx.recyclerview.widget.RecyclerView
++            android:id="@+id/recentRow"
++            android:layout_width="match_parent"
++            android:layout_height="190dp"
++            android:layout_marginTop="10dp"
++            android:paddingStart="75dp"
++            android:paddingEnd="76dp"
++            android:clipToPadding="false"
++            android:clipChildren="false"
++            android:overScrollMode="never"
++            android:scrollbars="none"
++            android:visibility="gone" />
++
+         <!-- The wrapper clips at the grid's edge; the grid itself must not clip so scaled tiles can overflow their cells. -->
+         <FrameLayout
+             android:layout_width="match_parent"
+@@ -350,9 +406,11 @@
+                 android:id="@+id/grid"
+                 android:layout_width="match_parent"
+                 android:layout_height="match_parent"
++                android:paddingStart="75dp"
++                android:paddingEnd="76dp"
+                 android:paddingTop="10dp"
+                 android:paddingBottom="40dp"
+-                android:clipToPadding="false"
++                android:clipToPadding="true"
+                 android:clipChildren="false"
+                 android:overScrollMode="never"
+                 android:scrollbars="none"
+@@ -367,4 +425,26 @@
+         android:layout_height="10dp"
+         android:alpha="0"
+         android:importantForAccessibility="no" />
++
++    <!-- boot_splash: brand_name on black over everything when the TV is switched on, then faded away. -->
++    <FrameLayout
++        android:id="@+id/splash"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        android:background="#FF000000"
++        android:importantForAccessibility="no"
++        android:visibility="gone">
++
++        <TextView
++            android:id="@+id/splashName"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_gravity="center"
++            android:textColor="#FFFFFFFF"
++            android:textSize="64sp"
++            android:fontFamily="@font/inter_tight_medium"
++            android:letterSpacing="-0.02"
++            android:includeFontPadding="false"
++            android:alpha="0" />
++    </FrameLayout>
+ </FrameLayout>
+diff --git a/launcher/app/src/main/res/layout/dialog_card_prompt.xml b/launcher/app/src/main/res/layout/dialog_card_prompt.xml
+index 39ef5b13..7fbe50dd 100644
+--- a/launcher/app/src/main/res/layout/dialog_card_prompt.xml
++++ b/launcher/app/src/main/res/layout/dialog_card_prompt.xml
+@@ -20,7 +20,7 @@
+         android:ellipsize="end"
+         android:textColor="#FFFFFFFF"
+         android:textSize="22sp"
+-        android:fontFamily="@font/outfit_medium"
++        android:fontFamily="@font/inter_tight_medium"
+         android:letterSpacing="-0.01" />
+ 
+     <TextView
+@@ -31,7 +31,7 @@
+         android:textColor="#D9FFFFFF"
+         android:textSize="15sp"
+         android:lineSpacingExtra="3sp"
+-        android:fontFamily="@font/outfit" />
++        android:fontFamily="@font/inter_tight" />
+ 
+     <TextView
+         android:id="@+id/names"
+@@ -41,7 +41,7 @@
+         android:textColor="#D9FFFFFF"
+         android:textSize="15sp"
+         android:lineSpacingExtra="3sp"
+-        android:fontFamily="@font/outfit" />
++        android:fontFamily="@font/inter_tight" />
+ 
+     <TextView
+         android:id="@+id/hint"
+@@ -51,7 +51,7 @@
+         android:text="@string/card_prompt_hint"
+         android:textColor="#99FFFFFF"
+         android:textSize="13sp"
+-        android:fontFamily="@font/outfit" />
++        android:fontFamily="@font/inter_tight" />
+ 
+     <TextView
+         android:id="@+id/identity"
+@@ -62,7 +62,7 @@
+         android:textColor="#80FFFFFF"
+         android:textSize="12sp"
+         android:letterSpacing="0.03"
+-        android:fontFamily="@font/outfit" />
++        android:fontFamily="@font/inter_tight" />
+ 
+     <LinearLayout
+         android:layout_width="match_parent"
+diff --git a/launcher/app/src/main/res/layout/dream_clock.xml b/launcher/app/src/main/res/layout/dream_clock.xml
+index bfa0f210..36e0b2a9 100644
+--- a/launcher/app/src/main/res/layout/dream_clock.xml
++++ b/launcher/app/src/main/res/layout/dream_clock.xml
+@@ -29,7 +29,7 @@
+                 android:format24Hour="HH:mm"
+                 android:textColor="#E6FFFFFF"
+                 android:textSize="120sp"
+-                android:fontFamily="@font/outfit_extralight"
++                android:fontFamily="@font/inter_tight_extralight"
+                 android:letterSpacing="-0.04"
+                 android:includeFontPadding="false" />
+ 
+@@ -41,7 +41,7 @@
+                 android:format24Hour=""
+                 android:textColor="#99FFFFFF"
+                 android:textSize="22sp"
+-                android:fontFamily="@font/outfit_medium"
++                android:fontFamily="@font/inter_tight_medium"
+                 android:letterSpacing="0.08"
+                 android:textAllCaps="true" />
+         </LinearLayout>
+@@ -55,7 +55,7 @@
+             android:format24Hour="@string/date_format"
+             android:textColor="#8CFFFFFF"
+             android:textSize="18sp"
+-            android:fontFamily="@font/outfit_regular"
++            android:fontFamily="@font/inter_tight_regular"
+             android:letterSpacing="0.14"
+             android:textAllCaps="true" />
+     </LinearLayout>
+diff --git a/launcher/app/src/main/res/layout/item_app.xml b/launcher/app/src/main/res/layout/item_app.xml
+index d6f9a1a2..c1add290 100644
+--- a/launcher/app/src/main/res/layout/item_app.xml
++++ b/launcher/app/src/main/res/layout/item_app.xml
+@@ -9,8 +9,8 @@
+ 
+     <FrameLayout
+         android:id="@+id/card"
+-        android:layout_width="180dp"
+-        android:layout_height="101dp"
++        android:layout_width="166dp"
++        android:layout_height="90dp"
+         android:layout_gravity="center_horizontal|top"
+         android:background="@drawable/tile_bg"
+         android:focusable="true"
+@@ -45,16 +45,16 @@
+             android:ellipsize="end"
+             android:textColor="#FFFFFFFF"
+             android:textSize="13sp"
+-            android:fontFamily="@font/outfit"
++            android:fontFamily="@font/inter_tight"
+             android:visibility="gone" />
+     </FrameLayout>
+ 
+     <TextView
+         android:id="@+id/name"
+-        android:layout_width="180dp"
++        android:layout_width="166dp"
+         android:layout_height="22dp"
+         android:layout_gravity="center_horizontal|top"
+-        android:layout_marginTop="108dp"
++        android:layout_marginTop="105dp"
+         android:gravity="center"
+         android:singleLine="true"
+         android:ellipsize="end"
+@@ -62,6 +62,6 @@
+         android:translationY="-6dp"
+         android:textColor="#F2FFFFFF"
+         android:textSize="14sp"
+-        android:fontFamily="@font/outfit_medium"
++        android:fontFamily="@font/inter_tight_medium"
+         android:letterSpacing="0.02" />
+ </FrameLayout>
+diff --git a/launcher/app/src/main/res/layout/item_card_row.xml b/launcher/app/src/main/res/layout/item_card_row.xml
+index 2a72debe..b8b52597 100644
+--- a/launcher/app/src/main/res/layout/item_card_row.xml
++++ b/launcher/app/src/main/res/layout/item_card_row.xml
+@@ -28,7 +28,7 @@
+             android:textColor="@drawable/pill_text"
+             android:duplicateParentState="true"
+             android:textSize="15sp"
+-            android:fontFamily="@font/outfit_medium"
++            android:fontFamily="@font/inter_tight_medium"
+             android:singleLine="true"
+             android:ellipsize="end" />
+ 
+@@ -39,7 +39,7 @@
+             android:textColor="@drawable/pill_text"
+             android:duplicateParentState="true"
+             android:textSize="11sp"
+-            android:fontFamily="@font/outfit"
++            android:fontFamily="@font/inter_tight"
+             android:letterSpacing="0.04" />
+     </LinearLayout>
+ 
+@@ -50,7 +50,7 @@
+         android:textColor="@drawable/pill_text_mid"
+         android:duplicateParentState="true"
+         android:textSize="11sp"
+-        android:fontFamily="@font/outfit"
++        android:fontFamily="@font/inter_tight"
+         android:singleLine="true"
+         android:ellipsize="end" />
+ 
+@@ -61,7 +61,7 @@
+         android:textColor="@drawable/pill_text_mid"
+         android:duplicateParentState="true"
+         android:textSize="11sp"
+-        android:fontFamily="@font/outfit"
++        android:fontFamily="@font/inter_tight"
+         android:singleLine="true"
+         android:ellipsize="middle" />
+ 
+@@ -74,6 +74,6 @@
+         android:duplicateParentState="true"
+         android:textSize="10sp"
+         android:letterSpacing="0.03"
+-        android:fontFamily="@font/outfit"
++        android:fontFamily="@font/inter_tight"
+         android:maxLines="2" />
+ </LinearLayout>
+diff --git a/launcher/app/src/main/res/layout/item_input.xml b/launcher/app/src/main/res/layout/item_input.xml
+index 6dba0baf..c752660b 100644
+--- a/launcher/app/src/main/res/layout/item_input.xml
++++ b/launcher/app/src/main/res/layout/item_input.xml
+@@ -28,7 +28,7 @@
+         android:textColor="@drawable/pill_text"
+         android:duplicateParentState="true"
+         android:textSize="15sp"
+-        android:fontFamily="@font/outfit_medium"
++        android:fontFamily="@font/inter_tight_medium"
+         android:singleLine="true" />
+ 
+     <View
+@@ -45,6 +45,6 @@
+         android:textColor="@drawable/pill_text_dim"
+         android:duplicateParentState="true"
+         android:textSize="11sp"
+-        android:fontFamily="@font/outfit"
++        android:fontFamily="@font/inter_tight"
+         android:letterSpacing="0.04" />
+ </LinearLayout>
+diff --git a/launcher/app/src/main/res/layout/item_recent.xml b/launcher/app/src/main/res/layout/item_recent.xml
+new file mode 100644
+index 00000000..2ed2ad29
+--- /dev/null
++++ b/launcher/app/src/main/res/layout/item_recent.xml
+@@ -0,0 +1,26 @@
++<?xml version="1.0" encoding="utf-8"?>
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="240dp"
++    android:layout_height="wrap_content"
++    android:layout_marginEnd="16dp"
++    android:orientation="vertical"
++    android:focusable="true"
++    android:clickable="true">
++
++    <ImageView
++        android:id="@+id/recentImage"
++        android:layout_width="match_parent"
++        android:layout_height="135dp"
++        android:background="#22FFFFFF"
++        android:scaleType="centerCrop" />
++
++    <TextView
++        android:id="@+id/recentLabel"
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:paddingTop="6dp"
++        android:singleLine="true"
++        android:ellipsize="end"
++        android:textColor="#D9FFFFFF"
++        android:textSize="14sp" />
++</LinearLayout>
+diff --git a/launcher/app/src/main/res/layout/popup_cards.xml b/launcher/app/src/main/res/layout/popup_cards.xml
+index f80e6449..a387bcf0 100644
+--- a/launcher/app/src/main/res/layout/popup_cards.xml
++++ b/launcher/app/src/main/res/layout/popup_cards.xml
+@@ -19,7 +19,7 @@
+         android:text="@string/module_cards"
+         android:textColor="#8CFFFFFF"
+         android:textSize="11sp"
+-        android:fontFamily="@font/outfit_medium"
++        android:fontFamily="@font/inter_tight_medium"
+         android:letterSpacing="0.18"
+         android:textAllCaps="true" />
+ 
+diff --git a/launcher/app/src/main/res/values/config.xml b/launcher/app/src/main/res/values/config.xml
+index 3deebbea..54c16320 100644
+--- a/launcher/app/src/main/res/values/config.xml
++++ b/launcher/app/src/main/res/values/config.xml
+@@ -10,9 +10,15 @@
+     <!-- Apps pinned to the dock row at the bottom, in this order. Missing apps are skipped. -->
+     <string-array name="dock_apps">
+         <item>com.netflix.ninja</item>
+-        <item>com.amazon.amazonvideo.livingroom</item>
+         <item>com.google.android.youtube.tv</item>
+-        <item>in.startv.hotstar</item>
++        <item>com.amazon.amazonvideo.livingroom</item>
++        <item>com.wbd.stream</item>
++        <item>com.spotify.tv.android</item>
++        <item>com.gathin.tvhome.shortcut.hdmi1</item>
++    </string-array>
++    <!-- Explicit standard-launcher apps placed first below the dock, in order. -->
++    <string-array name="home_apps">
++        <item>com.tcl.settings</item>
+     </string-array>
+     <!-- With fewer dock_apps than columns (or a dock app that is not installed), the free dock slots take
+          the first grid apps, so the dock never shows a gap. false leaves them empty (#162); a theme can
+@@ -21,12 +27,10 @@
+ 
+     <!-- Apps never shown as tiles (e.g. the Live TV app, which the Inputs menu already covers). -->
+     <string-array name="hidden_apps">
+-        <item>com.mediatek.wwtv.tvcenter</item>
+-        <item>com.mitv.gallery</item>
+     </string-array>
+ 
+     <!-- The TV's Live TV / tuner app, offered at the end of the Inputs menu. Leave empty to omit. -->
+-    <string name="live_tv_package" translatable="false">com.mediatek.wwtv.tvcenter</string>
++    <string name="live_tv_package" translatable="false">com.tcl.tv</string>
+ 
+     <!-- Some TVs give their Live TV app no leanback entry point at all, so `live_tv_package` above
+          resolves to nothing (TCL Android TV 9 on China-market sets is one). This action is then sent
+@@ -41,10 +45,19 @@
+ 
+     <!-- A tile's name instead of the app's own: "package=Name". It also shows above the dock. -->
+     <string-array name="app_labels">
++        <item>com.tcl.settings=Settings</item>
++        <item>com.gathin.tvhome.shortcut.hdmi1=PlayStation 5</item>
+     </string-array>
+     <!-- A tile's artwork instead of the app's banner: "package=drawable", a banner_* drawable bundled with the
+          launcher (res/drawable). banner_tv is a magenta field with the Live TV glyph. -->
+     <string-array name="app_banners">
++        <item>com.netflix.ninja=banner_netflix_glass</item>
++        <item>com.google.android.youtube.tv=banner_youtube_glass</item>
++        <item>com.amazon.amazonvideo.livingroom=banner_prime_glass</item>
++        <item>com.wbd.stream=banner_max_glass</item>
++        <item>com.spotify.tv.android=banner_spotify_glass</item>
++        <item>com.gathin.tvhome.shortcut.hdmi1=banner_playstation_glass</item>
++        <item>com.tcl.settings=banner_settings</item>
+     </string-array>
+ 
+     <!-- TVs with no TvInputManager have no HDMI list to read, but their own source-selection panel
+@@ -97,6 +110,43 @@
+          Gregorian date. -->
+     <bool name="shamsi_date">false</bool>
+ 
++    <!-- A name shown above the greeting on Home, like a wordmark ("MyTV"). Empty: no name. A theme can set
++         "brand_name". -->
++    <string name="brand_name" translatable="false"></string>
++    <!-- When the TV is switched on (a boot, or the screen waking up with Home in front), brand_name fills the
++         black screen for about three seconds and fades into Home. Any key skips it. Needs brand_name; a theme can
++         set "boot_splash". -->
++    <bool name="boot_splash">false</bool>
++    <!-- The glow in the focused dock app's colour that fills the screen behind the shelf. false leaves the
++         background (or wallpaper) as it is, and saves a full-screen layer on weak GPUs. A theme can set
++         "ambient_glow". -->
++    <bool name="ambient_glow">false</bool>
++    <!-- The Inputs and Wi-Fi pills in the top bar. false leaves only Settings there (the remote's Input button
++         still switches inputs). A theme can set "header_pills". -->
++    <bool name="header_pills">true</bool>
++    <!-- Compact status-style header used by the DreamOS Cinema template. -->
++    <bool name="status_header_icons">true</bool>
++    <bool name="header_input_button">false</bool>
++    <bool name="show_weather">true</bool>
++    <!-- Optional city name. Setting it and show_weather=true uses Open-Meteo geocoding/forecast; no device location. -->
++    <string name="weather_city">Naperville</string>
++    <!-- Where the dock tiles' top edge sits, in dp from the top of the screen, for a layout drawn to fixed
++         coordinates (DreamOS Cinema: 404dp). -1 parks the dock low as usual. A theme can set
++         "dock_top_dp". -->
++    <integer name="dock_top_dp">411</integer>
++    <!-- res/drawable-nodpi/home_wallpaper.jpg (1920x1080) behind Home when no theme wallpaper is pushed.
++         A theme can set "builtin_wallpaper". -->
++    <bool name="builtin_wallpaper">true</bool>
++    <!-- Lay out on a canvas this many dp wide whatever density the TV reports, so a layout drawn on a 1920x1080
++         frame lands in the same place on every TV (Android TV's standard canvas is 960dp: 1080p at 320 dpi,
++         720p at 213 dpi). Some sets report 240 dpi at 1080p (a 1280dp canvas), which would shrink the layout.
++         0 keeps the TV's own density. -->
++    <integer name="design_width_dp">960</integer>
++    <!-- Interface sounds from res/raw: sound_startup with the boot splash, sound_move when the remote moves focus,
++         sound_select on OK. They play on the media stream, at the TV's volume. A theme can set "ui_sounds". -->
++    <bool name="ui_sounds">true</bool>
++    <!-- If ui_sounds is enabled, true plays only movement sounds; menu selection remains silent. -->
++    <bool name="ui_move_only">true</bool>
+     <!-- A name after the greeting: "Mr. Trịnh" shows GOOD MORNING, MR. TRỊNH. Empty: the greeting alone. -->
+     <string name="greeting_name" translatable="false"></string>
+     <!-- Optional VPN app the network pill opens (hold the pill for Wi-Fi settings), e.g. the package of the
+@@ -109,7 +159,7 @@
+     <bool name="dock_row">true</bool>
+     <!-- A reorder button (two arrows) in the top bar. Off by default: reordering is also in the Settings
+          button's long-press menu, so it needs no extra button on screen. -->
+-    <bool name="reorder_button">false</bool>
++    <bool name="reorder_button">true</bool>
+ 
+     <!-- Grid rows left visible under the dock on the home screen. 0 = dock sits at the very bottom. Tiles shrink if
+          the dock, its title and this many rows would not otherwise fit the screen height. -->
+@@ -117,11 +167,11 @@
+ 
+     <!-- The focused dock app's name in large type above the dock. false keeps only the glow, which leaves room
+          for bigger tiles when rows_below_dock is 2 or 3. -->
+-    <bool name="dock_title">true</bool>
++    <bool name="dock_title">false</bool>
+ 
+     <!-- Tiles per row in the grid; the dock always has this many slots. Tiles are 180dp wide at 4 columns and
+          shrink to fit from 5 up (about 144dp at 5, 117dp at 6 on a 1080p TV). -->
+-    <integer name="columns">4</integer>
++    <integer name="columns">6</integer>
+ 
+     <!-- Basic motion is on; advanced effects are opt-in in the launcher's own Settings screen. -->
+     <bool name="animations">true</bool>
+@@ -136,7 +186,7 @@
+ 
+     <!-- Module cards: an app that declares a card (docs/specs/card.md) can stand in for its tile with its own
+          label, caption and glow colour, once you answer Show on the prompt. false: never look for cards or ask. -->
+-    <bool name="module_cards">true</bool>
++    <bool name="module_cards">false</bool>
+ 
+     <!-- Reduced motion: for TVs whose GPU cannot keep up (MediaTek MT5895 on Android 10 is the known case).
+          true keeps the GPU drawing path but calms the movement: a stiff highlight spring with no bounce,
+diff --git a/launcher/app/src/main/res/values/strings.xml b/launcher/app/src/main/res/values/strings.xml
+index 58d2338c..f7a0e65e 100644
+--- a/launcher/app/src/main/res/values/strings.xml
++++ b/launcher/app/src/main/res/values/strings.xml
+@@ -3,6 +3,10 @@
+     <string name="app_name">Home</string>
+     <string name="inputs">Inputs</string>
+     <string name="wifi">Wi-Fi</string>
++    <string name="apps">Apps</string>
++    <string name="picture_settings">Picture settings</string>
++    <string name="weather_loading">Updating weather</string>
++    <string name="weather_unavailable">Weather unavailable</string>
+     <string name="settings">Settings</string>
+     <string name="choose_input">Inputs</string>
+     <string name="connected">Connected</string>
+@@ -20,7 +24,7 @@
+     <string name="cant_open">Can\'t open %1$s</string>
+     <string name="date_format">EEEE  d MMMM</string>
+     <!-- Date next to the clock on Home; a locale can split it over two lines with \n. -->
+-    <string name="date_format_home" translatable="false">@string/date_format</string>
++    <string name="date_format_home" translatable="false">EEE d MMM</string>
+     <string name="stats_cpu">CPU %1$d%%</string>
+     <string name="stats_memory">Memory %1$d MB free</string>
+     <string name="stats_storage">Storage %1$s free</string>
+diff --git a/launcher/app/src/main/res/values/styles.xml b/launcher/app/src/main/res/values/styles.xml
+index 1833cd18..772a69ed 100644
+--- a/launcher/app/src/main/res/values/styles.xml
++++ b/launcher/app/src/main/res/values/styles.xml
+@@ -17,7 +17,7 @@
+         <item name="android:background">@drawable/pill_bg</item>
+         <item name="android:textColor">@drawable/pill_text</item>
+         <item name="android:textSize">15sp</item>
+-        <item name="android:fontFamily">@font/outfit_medium</item>
++        <item name="android:fontFamily">@font/inter_tight_medium</item>
+         <item name="android:letterSpacing">0.01</item>
+         <item name="android:drawablePadding">9dp</item>
+         <item name="android:drawableTint">@drawable/pill_text</item>
+@@ -35,6 +35,19 @@
+         <item name="android:drawablePadding">0dp</item>
+     </style>
+ 
++    <!-- DreamOS glass button: 84x82px on the 1080p design with a 38px icon centred by even padding. MainActivity
++         gives it its glass background (GlassDrawable). Give it a contentDescription, since there is no text. -->
++    <style name="GlassButton">
++        <item name="android:layout_width">42dp</item>
++        <item name="android:layout_height">41dp</item>
++        <item name="android:layout_marginStart">10dp</item>
++        <item name="android:paddingStart">11.5dp</item>
++        <item name="android:gravity">center_vertical</item>
++        <item name="android:drawableTint">@drawable/pill_text</item>
++        <item name="android:focusable">true</item>
++        <item name="android:clickable">true</item>
++    </style>
++
+     <style name="SettingsRow">
+         <item name="android:layout_width">match_parent</item>
+         <item name="android:layout_height">52dp</item>
