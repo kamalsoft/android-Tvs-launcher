@@ -4,8 +4,6 @@ An open, reproducible Android TV makeover toolkit with the DreamOS Cinema launch
 dark-wallpaper home screen, liquid-glass dock, crisp app tiles, optional weather, and navigation sounds using
 Codex or another coding agent.
 
-![DreamOS Cinema home-screen preview](templates/dreamos-cinema/preview-home.png)
-
 ## Table of contents
 
 - [Overview](#overview)
