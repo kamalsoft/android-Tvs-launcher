@@ -123,8 +123,9 @@ documentation work.
    - `scripts/tv-remote.sh`: a complete script, documented in [SCRIPTS.md](SCRIPTS.md#tv-remotesh). Commit it if it
      should ship.
    - `tv.png` (repository root): nothing references it. Delete it or reference it.
-2. **Placeholder and owner names disagree.** The README clone command uses `OWNER`. The plugin install line and
-   `plugin.json` use `paisanos-io/tv-makeover`. Choose one repository location and use it everywhere.
+2. **Plugin metadata still names another repository.** The README now uses `kamalsoft/android-Tvs-launcher` for
+   cloning and plugin install. `.claude-plugin/plugin.json` and `marketplace.json` still name `paisanos-io`. Update
+   them to the same repository.
 3. **Few profiles have `profile.json`.** `tvs/README.md` says folders this repository adds "also have" a
    `profile.json`. Only `hitachi-cdh-le504ksmart20` does. `apply-template.sh --tv` prints a note for the others.
 4. **The `starter` description and values disagree.** Its description says "Every switch starts off", but its

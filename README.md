@@ -64,18 +64,18 @@ launcher source. DreamOS Cinema is an independently customized template layered 
 
 ## Installation
 
-Clone the repository, replacing `OWNER` with the account name that owns the public repository:
+Clone the repository:
 
 ```bash
-git clone https://github.com/OWNER/DREAM_OS-for-android-Tvs.git
-cd DREAM_OS-for-android-Tvs
+git clone https://github.com/kamalsoft/android-Tvs-launcher.git
+cd android-Tvs-launcher
 ```
 
 Then install the skills for your agent:
 
 | Agent | How |
 |---|---|
-| Claude Code | `/plugin marketplace add paisanos-io/tv-makeover` then `/plugin install tv-makeover@tv-makeover-skills`, or copy `skills/*` into `~/.claude/skills/` |
+| Claude Code | `/plugin marketplace add kamalsoft/android-Tvs-launcher` then `/plugin install tv-makeover@tv-makeover-skills`, or copy `skills/*` into `~/.claude/skills/` |
 | Codex | Open the repo folder in Codex (it reads `AGENTS.md`), or copy `skills/*` into `~/.codex/skills/` |
 | Any other agent | Open the repo and point the agent at `AGENTS.md`; the skills are plain `SKILL.md` files |
 
@@ -279,6 +279,8 @@ Read [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) first. The rules in brief:
 
 ## Credits and licences
 
+- This repository was cloned from [ibeythedon/DREAM_OS-for-android-Tvs](https://github.com/ibeythedon/DREAM_OS-for-android-Tvs).
+  The repository now lives at [kamalsoft/android-Tvs-launcher](https://github.com/kamalsoft/android-Tvs-launcher).
 - [cleanyourtv](https://github.com/Gathin23/cleanyourtv) (MIT, (c) 2026 Gathin): ADB tools, the TV lists in `tvs/` and
   the launcher. The `launcher.patch` files in `templates/` are derived from its code, under the same licence.
 - Settings icon in DreamOS: [Lucide](https://lucide.dev) (ISC). Inter Tight: SIL Open Font License 1.1 (licence file next
