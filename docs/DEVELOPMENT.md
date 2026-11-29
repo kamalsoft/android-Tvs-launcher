@@ -116,13 +116,9 @@ state files and screenshots from a run should not be added.
 These were found while writing the documentation. Each is confirmed unless marked otherwise. None is fixed by this
 documentation work.
 
-1. **Untracked files need a decision.** `git status` shows three untracked files:
-   - `recent-row.patch` (repository root, 2835 lines): a launcher patch that adds a recent-apps row. It contains a line
-     a `weather_city` string set to a real city, a personal location. Do not commit it as it is. Remove the
-     location, or keep the file out of the repository.
-   - `scripts/tv-remote.sh`: a complete script, documented in [SCRIPTS.md](SCRIPTS.md#tv-remotesh). Commit it if it
-     should ship.
-   - `tv.png` (repository root): nothing references it. Delete it or reference it.
+1. **A personal location was committed in `recent-row.patch`.** The patch set `weather_city` to a real city. The working
+   copy now has an empty value, as the template does. The city and the author's email remain in the git history of
+   the first commit, so the history needs a separate decision before the repository is shared further.
 2. **Plugin metadata still names another repository.** The README now uses `kamalsoft/android-Tvs-launcher` for
    cloning and plugin install. `.claude-plugin/plugin.json` and `marketplace.json` still name `paisanos-io`. Update
    them to the same repository.

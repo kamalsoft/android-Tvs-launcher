@@ -2723,7 +2723,7 @@ index 3deebbea..54c16320 100644
 +    <bool name="header_input_button">false</bool>
 +    <bool name="show_weather">true</bool>
 +    <!-- Optional city name. Setting it and show_weather=true uses Open-Meteo geocoding/forecast; no device location. -->
-+    <string name="weather_city">Naperville</string>
++    <string name="weather_city"></string>
 +    <!-- Where the dock tiles' top edge sits, in dp from the top of the screen, for a layout drawn to fixed
 +         coordinates (DreamOS Cinema: 404dp). -1 parks the dock low as usual. A theme can set
 +         "dock_top_dp". -->
