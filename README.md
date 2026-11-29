@@ -4,6 +4,13 @@ An open, reproducible Android TV makeover toolkit with the DreamOS Cinema launch
 dark-wallpaper home screen, liquid-glass dock, crisp app tiles, optional weather, and navigation sounds using
 Codex or another coding agent.
 
+## Demo
+
+![DreamOS Cinema demo: Home with weather, focus moves, and the app grid](docs/demo/demo.gif)
+
+Recorded on a Hisense SmartTV 4K (Android 11). The weather city is hidden in the recording. The full-quality video is
+[docs/demo/demo.mp4](docs/demo/demo.mp4).
+
 ## Table of contents
 
 - [Overview](#overview)
